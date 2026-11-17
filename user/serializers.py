@@ -1,0 +1,689 @@
+from datetime import timedelta
+from decimal import Decimal
+
+from django.utils import timezone
+
+from rest_framework import serializers
+
+from catalog.models import Product, ProductVariant
+
+from .models import (
+    Address,
+    Cart,
+    CartItem,
+    CheckoutItem,
+    CheckoutSession,
+    ContactMessage,
+    Order,
+    OrderItem,
+    ProductReview,
+    Wishlist,
+    WishlistItem,
+)
+
+
+class CartAddSerializer(serializers.Serializer):
+    variant_id = serializers.IntegerField(min_value=1)
+    quantity = serializers.IntegerField(min_value=1, default=1)
+
+    def validate_variant_id(self, value):
+        try:
+            variant = ProductVariant.objects.select_related("product").get(pk=value)
+        except ProductVariant.DoesNotExist:
+            raise serializers.ValidationError("Product variant not found.")
+
+        if not variant.is_available:
+            raise serializers.ValidationError("This product variant is unavailable.")
+
+        if not variant.product.is_active:
+            raise serializers.ValidationError("This product is unavailable.")
+
+        self.context["variant"] = variant
+        return value
+
+    def validate(self, attrs):
+        variant = self.context["variant"]
+
+        if attrs["quantity"] > variant.stock:
+            raise serializers.ValidationError(
+                {"quantity": (f"Only {variant.stock} items are in stock.")}
+            )
+
+        return attrs
+
+
+class CartQuantitySerializer(serializers.Serializer):
+    quantity = serializers.IntegerField(min_value=1)
+
+
+class CartItemSerializer(serializers.ModelSerializer):
+    product_id = serializers.IntegerField(
+        source="variant.product_id",
+        read_only=True,
+    )
+    product_title = serializers.CharField(
+        source="variant.product.title",
+        read_only=True,
+    )
+    product_slug = serializers.CharField(
+        source="variant.product.slug",
+        read_only=True,
+    )
+    category_slug = serializers.CharField(
+        source="variant.product.category.slug", read_only=True
+    )
+    main_image = serializers.SerializerMethodField()
+    variant_id = serializers.IntegerField(
+        source="variant.id",
+        read_only=True,
+    )
+    variant_label = serializers.SerializerMethodField()
+    price = serializers.DecimalField(
+        source="variant.price",
+        max_digits=10,
+        decimal_places=2,
+        read_only=True,
+    )
+    mrp = serializers.DecimalField(
+        source="variant.mrp",
+        max_digits=10,
+        decimal_places=2,
+        read_only=True,
+    )
+    stock = serializers.IntegerField(
+        source="variant.stock",
+        read_only=True,
+    )
+
+    class Meta:
+        model = CartItem
+        fields = [
+            "id",
+            "product_id",
+            "product_title",
+            "product_slug",
+            "category_slug",
+            "main_image",
+            "variant_id",
+            "variant_label",
+            "quantity",
+            "price",
+            "mrp",
+            "stock",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_main_image(self, obj):
+        product = obj.variant.product
+
+        media_files = product.images.all()
+
+        media = next(
+            (
+                item
+                for item in media_files
+                if item.is_available and item.is_main and item.file
+            ),
+            None,
+        )
+
+        if media is None:
+            media = next(
+                (item for item in media_files if item.is_available and item.file),
+                None,
+            )
+
+        if media is None:
+            return None
+
+        request = self.context.get("request")
+        url = media.file.url
+
+        return request.build_absolute_uri(url) if request else url
+
+    def get_variant_label(self, obj):
+        variant = obj.variant
+
+        parts = [
+            getattr(variant, "type", None),
+            getattr(variant, "value", None),
+        ]
+
+        return " : ".join(str(part) for part in parts if part)
+
+
+class CartSerializer(serializers.ModelSerializer):
+    items = CartItemSerializer(many=True, read_only=True)
+    item_count = serializers.SerializerMethodField()
+    total = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Cart
+        fields = [
+            "id",
+            "items",
+            "item_count",
+            "total",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_item_count(self, obj):
+        return sum(item.quantity for item in obj.items.all())
+
+    def get_total(self, obj):
+        total = sum(
+            (item.variant.price * item.quantity for item in obj.items.all()),
+            start=0,
+        )
+        return f"{total:.2f}"
+
+
+class WishlistAddSerializer(serializers.Serializer):
+    product_id = serializers.IntegerField(min_value=1)
+
+    def validate_product_id(self, value):
+        try:
+            product = Product.objects.get(
+                pk=value,
+                is_active=True,
+            )
+        except Product.DoesNotExist:
+            raise serializers.ValidationError("Product not found or unavailable.")
+
+        self.context["product"] = product
+        return value
+
+
+class WishlistItemSerializer(serializers.ModelSerializer):
+    product_id = serializers.IntegerField(
+        source="product.id",
+        read_only=True,
+    )
+    product_title = serializers.CharField(
+        source="product.title",
+        read_only=True,
+    )
+    product_slug = serializers.CharField(
+        source="product.slug",
+        read_only=True,
+    )
+    category_slug = serializers.CharField(
+        source="product.category.slug",
+        read_only=True,
+    )
+    main_image = serializers.SerializerMethodField()
+    variant_id = serializers.SerializerMethodField()
+    variant_label = serializers.SerializerMethodField()
+    price = serializers.SerializerMethodField()
+    mrp = serializers.SerializerMethodField()
+    stock = serializers.SerializerMethodField()
+
+    class Meta:
+        model = WishlistItem
+        fields = [
+            "id",
+            "product_id",
+            "product_title",
+            "product_slug",
+            "category_slug",
+            "main_image",
+            "variant_id",
+            "variant_label",
+            "price",
+            "mrp",
+            "stock",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_main_image(self, obj):
+        media_files = obj.product.images.all()
+
+        media = next(
+            (
+                item
+                for item in media_files
+                if item.is_available and item.is_main and item.file
+            ),
+            None,
+        )
+
+        if media is None:
+            media = next(
+                (item for item in media_files if item.is_available and item.file),
+                None,
+            )
+
+        if media is None:
+            return None
+
+        request = self.context.get("request")
+        url = media.file.url
+
+        return request.build_absolute_uri(url) if request else url
+
+    def get_available_variant(self, obj):
+        return (
+            obj.product.variants.filter(
+                is_available=True,
+            )
+            .order_by("id")
+            .first()
+        )
+
+    def get_variant_id(self, obj):
+        variant = self.get_available_variant(obj)
+        return variant.id if variant else None
+
+    def get_variant_label(self, obj):
+        variant = self.get_available_variant(obj)
+
+        if not variant:
+            return None
+
+        parts = [
+            getattr(variant, "type", None),
+            getattr(variant, "value", None),
+        ]
+
+        return " : ".join(str(part) for part in parts if part)
+
+    def get_price(self, obj):
+        variant = self.get_available_variant(obj)
+        return variant.price if variant else None
+
+    def get_mrp(self, obj):
+        variant = self.get_available_variant(obj)
+        return variant.mrp if variant else None
+
+    def get_stock(self, obj):
+        variant = self.get_available_variant(obj)
+        return variant.stock if variant else 0
+
+
+class WishlistSerializer(serializers.ModelSerializer):
+    items = WishlistItemSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Wishlist
+        fields = ["id", "items", "created_at", "updated_at"]
+
+
+class ProductReviewSerializer(serializers.ModelSerializer):
+    username = serializers.CharField(source="user.username", read_only=True)
+    product_title = serializers.CharField(source="product.title", read_only=True)
+    product_slug = serializers.CharField(source="product.slug", read_only=True)
+    product_image = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProductReview
+        fields = [
+            "id",
+            "product",
+            "product_title",
+            "product_slug",
+            "product_image",
+            "user",
+            "username",
+            "rating",
+            "review",
+            "created_at",
+            "modified_at",
+        ]
+        read_only_fields = fields
+
+    def get_product_image(self, obj):
+        image = obj.product.images.filter(
+            is_available=True,
+            is_main=True,
+        ).first()
+
+        if not image:
+            image = obj.product.images.filter(
+                is_available=True,
+            ).first()
+
+        if not image or not image.file:
+            return None
+
+        request = self.context.get("request")
+        image_url = image.file.url
+
+        return request.build_absolute_uri(image_url) if request else image_url
+
+
+class AddressSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Address
+        exclude = ["user"]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def create(self, validated_data):
+        request = self.context["request"]
+        address = Address.objects.create(
+            user=request.user,
+            **validated_data,
+        )
+
+        # Make the first saved address the default.
+        if (
+            not Address.objects.filter(
+                user=request.user,
+            )
+            .exclude(pk=address.pk)
+            .exists()
+        ):
+            address.is_default = True
+            address.save(update_fields=["is_default"])
+
+        return address
+
+
+class OrderItemSerializer(serializers.ModelSerializer):
+    has_reviewed = serializers.SerializerMethodField()
+    review_rating = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OrderItem
+        fields = [
+            "id",
+            "product_title",
+            "variant_label",
+            "product_image",
+            "unit_price",
+            "mrp",
+            "quantity",
+            "line_total",
+            "has_reviewed",
+            "review_rating",
+        ]
+
+    def get_review(self, obj):
+        request = self.context.get("request")
+
+        if not request or not request.user.is_authenticated:
+            return None
+
+        return ProductReview.objects.filter(
+            user=request.user,
+            product_id=obj.variant.product_id,
+        ).first()
+
+    def get_has_reviewed(self, obj):
+        return self.get_review(obj) is not None
+
+    def get_review_rating(self, obj):
+        review = self.get_review(obj)
+        return review.rating if review else None
+
+
+class OrderSerializer(serializers.ModelSerializer):
+    items = OrderItemSerializer(many=True, read_only=True)
+
+    delivery_address = serializers.SerializerMethodField()
+
+    can_cancel = serializers.SerializerMethodField()
+    can_return = serializers.SerializerMethodField()
+    can_review = serializers.SerializerMethodField()
+
+    return_deadline = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Order
+        fields = [
+            "id",
+            "order_number",
+            "items",
+            "delivery_address",
+            "subtotal",
+            "shipping_fee",
+            "coupon_code",
+            "coupon_name",
+            "discount_type",
+            "discount_value",
+            "coupon_discount",
+            "total",
+            "payment_method",
+            "payment_status",
+            "status",
+            "created_at",
+            "delivered_at",
+            "return_requested_at",
+            "return_reason",
+            "return_status",
+            "return_admin_note",
+            "return_deadline",
+            "can_cancel",
+            "can_return",
+            "can_review",
+            "cancelled_at",
+        ]
+
+    def get_delivery_address(self, obj):
+        return {
+            "full_name": obj.full_name,
+            "phone": obj.phone,
+            "address_line1": obj.address_line1,
+            "address_line2": obj.address_line2,
+            "landmark": obj.landmark,
+            "city": obj.city,
+            "state": obj.state,
+            "postal_code": obj.postal_code,
+            "country": obj.country,
+        }
+
+    def get_can_cancel(self, obj):
+        return obj.status == Order.Status.PLACED
+
+    def get_return_deadline(self, obj):
+        if not obj.delivered_at:
+            return None
+
+        return obj.delivered_at + timedelta(hours=24)
+
+    def get_can_return(self, obj):
+        if obj.status != Order.Status.DELIVERED or not obj.delivered_at:
+            return False
+
+        return timezone.now() <= (obj.delivered_at + timedelta(hours=24))
+
+    def get_can_review(self, obj):
+        return obj.status in [
+            Order.Status.DELIVERED,
+            Order.Status.RETURN_REQUESTED,
+            Order.Status.RETURNED,
+        ]
+
+
+class CheckoutItemSerializer(serializers.ModelSerializer):
+
+    product_id = serializers.IntegerField(
+        source="variant.product_id",
+        read_only=True,
+    )
+
+    product_title = serializers.CharField(
+        source="variant.product.title",
+        read_only=True,
+    )
+
+    product_slug = serializers.CharField(
+        source="variant.product.slug",
+        read_only=True,
+    )
+
+    variant_id = serializers.IntegerField(
+        source="variant.id",
+        read_only=True,
+    )
+
+    variant_label = serializers.SerializerMethodField()
+
+    main_image = serializers.SerializerMethodField()
+
+    stock = serializers.IntegerField(
+        source="variant.stock",
+        read_only=True,
+    )
+
+    line_total = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CheckoutItem
+        fields = [
+            "id",
+            "product_id",
+            "product_title",
+            "product_slug",
+            "variant_id",
+            "variant_label",
+            "main_image",
+            "quantity",
+            "unit_price",
+            "mrp",
+            "stock",
+            "line_total",
+        ]
+
+    def get_variant_label(self, obj):
+        variant = obj.variant
+
+        return " : ".join(
+            str(value)
+            for value in [
+                variant.type,
+                variant.value,
+            ]
+            if value
+        )
+
+    def get_main_image(self, obj):
+        media = next(
+            (
+                item
+                for item in obj.variant.product.images.all()
+                if item.is_available and item.is_main and item.file
+            ),
+            None,
+        )
+
+        if media is None:
+            media = next(
+                (
+                    item
+                    for item in obj.variant.product.images.all()
+                    if item.is_available and item.file
+                ),
+                None,
+            )
+
+        if not media:
+            return None
+
+        request = self.context.get("request")
+        url = media.file.url
+
+        return request.build_absolute_uri(url) if request else url
+
+    def get_line_total(self, obj):
+        return f"{obj.unit_price * obj.quantity:.2f}"
+
+
+class CheckoutSessionSerializer(serializers.ModelSerializer):
+
+    items = CheckoutItemSerializer(many=True, read_only=True)
+
+    subtotal = serializers.SerializerMethodField()
+
+    item_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CheckoutSession
+        fields = [
+            "id",
+            "mode",
+            "status",
+            "items",
+            "item_count",
+            "subtotal",
+            "expires_at",
+            "created_at",
+        ]
+
+    def get_subtotal(self, obj):
+        total = sum(
+            (item.unit_price * item.quantity for item in obj.items.all()),
+            Decimal("0.00"),
+        )
+
+        return f"{total:.2f}"
+
+    def get_item_count(self, obj):
+        return sum(item.quantity for item in obj.items.all())
+
+
+class ReturnRequestSerializer(serializers.Serializer):
+    reason = serializers.CharField(
+        max_length=1000,
+        trim_whitespace=True,
+    )
+
+    def validate_reason(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("Please provide a return reason.")
+
+        return value
+
+
+class SubmitReviewSerializer(serializers.Serializer):
+    rating = serializers.IntegerField(min_value=1, max_value=5)
+
+    review = serializers.CharField(
+        max_length=2000,
+        trim_whitespace=True,
+    )
+
+
+
+
+
+class ContactMessageCreateSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = ContactMessage
+        fields = [
+            "id",
+            "name",
+            "email",
+            "phone",
+            "topic",
+            "message",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+    def validate_name(self, value):
+        value = value.strip()
+
+        if len(value) < 2:
+            raise serializers.ValidationError(
+                "Name must contain at least 2 characters."
+            )
+
+        return value
+
+    def validate_message(self, value):
+        value = value.strip()
+
+        if len(value) < 5:
+            raise serializers.ValidationError(
+                "Message must contain at least 5 characters."
+            )
+
+        return value
+
+    def validate_phone(self, value):
+        return value.strip()

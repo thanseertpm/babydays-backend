@@ -1,0 +1,113 @@
+from django.urls import path
+from .views import (
+    CartView,
+    CartItemDetailView,
+    WishlistView,
+    WishlistItemDetailView,
+    AddressListCreateView,
+    AddressDetailView,
+    CheckoutView,
+    MyOrdersView,
+    MyOrderDetailView,
+    CheckoutSessionView,
+    CreateRazorpayOrderView,
+    VerifyRazorpayPaymentView,
+    RazorpayWebhookView,
+    CancelOrderView,
+    ReturnOrderView,
+    OrderItemReviewView,
+    ApplyCouponView,
+    DownloadInvoiceView,
+    ContactCreateView,
+    MyReviewsView,
+    ReviewDetailView,
+)
+
+urlpatterns = [
+    path("cart/", CartView.as_view(), name="cart"),
+    path(
+        "cart/<int:item_id>/",
+        CartItemDetailView.as_view(),
+        name="cart-item-detail",
+    ),
+    path("wishlist/", WishlistView.as_view(), name="wishlist"),
+    path(
+        "wishlist/<int:item_id>/",
+        WishlistItemDetailView.as_view(),
+        name="wishlist-item-detail",
+    ),
+    path("addresses/", AddressListCreateView.as_view(), name="address-list"),
+    path(
+        "addresses/<int:address_id>/",
+        AddressDetailView.as_view(),
+        name="address-detail",
+    ),
+    # Checkout and orders
+    path("checkout/", CheckoutView.as_view(), name="checkout"),
+    path("orders/", MyOrdersView.as_view(), name="my-orders"),
+    path(
+        "orders/<str:order_number>/",
+        MyOrderDetailView.as_view(),
+        name="my-order-detail",
+    ),
+    path(
+        "checkout-sessions/",
+        CheckoutSessionView.as_view(),
+        name="checkout-sessions",
+    ),
+    path(
+        "orders/<str:order_number>/cancel/",
+        CancelOrderView.as_view(),
+        name="cancel-order",
+    ),
+    path(
+        "orders/<str:order_number>/return/",
+        ReturnOrderView.as_view(),
+        name="return-order",
+    ),
+    path(
+        "orders/<str:order_number>/items/<int:item_id>/review/",
+        OrderItemReviewView.as_view(),
+        name="order-item-review",
+    ),
+    path(
+        "coupons/apply/",
+        ApplyCouponView.as_view(),
+        name="apply-coupon",
+    ),
+    path(
+        "orders/<str:order_number>/invoice/",
+        DownloadInvoiceView.as_view(),
+        name="download-invoice",
+    ),
+    path(
+        "payments/create-order/",
+        CreateRazorpayOrderView.as_view(),
+        name="razorpay-create-order",
+    ),
+    path(
+        "payments/verify/",
+        VerifyRazorpayPaymentView.as_view(),
+        name="razorpay-verify-payment",
+    ),
+    path(
+        "payments/webhook/",
+        RazorpayWebhookView.as_view(),
+        name="razorpay-webhook",
+    ),
+    path(
+        "contact/",
+        ContactCreateView.as_view(),
+        name="contact-create",
+    ),
+    path(
+        "reviews/my/",
+        MyReviewsView.as_view(),
+        name="my-reviews",
+    ),
+    path(
+        "reviews/<int:review_id>/",
+        ReviewDetailView.as_view(),
+        name="review-detail",
+    ),
+]

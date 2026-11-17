@@ -1,0 +1,21 @@
+# Environment variables
+.env
+.env.*
+
+# Allow example configuration to be committed
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# Django
+db.sqlite3
+media/
+staticfiles/
+
+# IDE
+.vscode/
+.idea/

@@ -1,0 +1,138 @@
+from django.urls import path, include
+
+
+from .views import (
+    AdminMeView,
+    AdminUserListView,
+    AdminUserBlockView,
+    AdminCategoryListCreateView,
+    AdminCategoryDetailView,
+    AdminProductListCreateView,
+    AdminProductDetailView,
+    AdminProductImageDeleteView,
+    AdminVariantListCreateView,
+    AdminVariantDetailView,
+    AdminOrderListView,
+    AdminOrderManageView,
+    AdminContactReplyView,
+    AdminContactListView,
+    AdminCouponListCreateView,
+    AdminCouponDetailView,
+    AdminCouponUsageListView,
+    AdminCouponUsageDetailView,
+    AdminDashboardAnalyticsView,
+    AdminReturnRequestListView,
+    AdminReturnRequestManageView,
+    AdminBannerListCreateView,
+    AdminBannerDetailView,
+    AdminShopView,
+)
+
+urlpatterns = [
+    path("me/", AdminMeView.as_view(), name="admin-me"),
+    path("users/", AdminUserListView.as_view(), name="admin-users"),
+    path(
+        "users/<int:user_id>/block/",
+        AdminUserBlockView.as_view(),
+        name="admin-user-block",
+    ),
+    path("categories/", AdminCategoryListCreateView.as_view(), name="admin-categories"),
+    path(
+        "categories/<int:pk>/",
+        AdminCategoryDetailView.as_view(),
+        name="admin-category-detail",
+    ),
+    path("products/", AdminProductListCreateView.as_view(), name="admin-products"),
+    path(
+        "products/<int:pk>/",
+        AdminProductDetailView.as_view(),
+        name="admin-product-detail",
+    ),
+    path(
+        "product-images/<int:image_id>/",
+        AdminProductImageDeleteView.as_view(),
+        name="admin-product-image-delete",
+    ),
+    path(
+        "products/<int:product_id>/variants/",
+        AdminVariantListCreateView.as_view(),
+        name="admin-product-variants",
+    ),
+    path(
+        "variants/<int:variant_id>/",
+        AdminVariantDetailView.as_view(),
+        name="admin-variant-detail",
+    ),
+    path("orders/", AdminOrderListView.as_view(), name="admin-orders"),
+    path(
+        "orders/<str:order_number>/manage/",
+        AdminOrderManageView.as_view(),
+        name="admin-order-manage",
+    ),
+    path(
+        "admin/contacts/",
+        AdminContactListView.as_view(),
+        name="admin-contact-list",
+    ),
+    path(
+        "admin/contacts/<int:contact_id>/reply/",
+        AdminContactReplyView.as_view(),
+        name="admin-contact-reply",
+    ),
+    path(
+        "coupons/",
+        AdminCouponListCreateView.as_view(),
+        name="admin-coupons",
+    ),
+    path(
+        "coupons/<int:pk>/",
+        AdminCouponDetailView.as_view(),
+        name="admin-coupon-detail",
+    ),
+    path(
+        "coupon-usages/",
+        AdminCouponUsageListView.as_view(),
+        name="admin-coupon-usages",
+    ),
+    path(
+        "coupon-usages/<int:pk>/",
+        AdminCouponUsageDetailView.as_view(),
+        name="admin-coupon-usage-detail",
+    ),
+    path(
+        "analytics/",
+        AdminDashboardAnalyticsView.as_view(),
+        name="admin-dashboard-analytics",
+    ),
+    path(
+        "returns/",
+        AdminReturnRequestListView.as_view(),
+        name="admin-return-requests",
+    ),
+    path(
+        "returns/<str:order_number>/manage/",
+        AdminReturnRequestManageView.as_view(),
+        name="admin-return-manage",
+    ),
+    path(
+        "contacts/",
+        AdminContactListView.as_view(),
+        name="admin-contact-list",
+    ),
+    path(
+        "contacts/<int:contact_id>/reply/",
+        AdminContactReplyView.as_view(),
+        name="admin-contact-reply",
+    ),
+    path(
+        "banners/",
+        AdminBannerListCreateView.as_view(),
+        name="admin-banner-list",
+    ),
+    path(
+        "banners/<int:pk>/",
+        AdminBannerDetailView.as_view(),
+        name="admin-banner-detail",
+    ),
+    path("shop/", AdminShopView.as_view(), name="admin-shop"),
+]
