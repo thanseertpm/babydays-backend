@@ -1,6 +1,7 @@
 from pathlib import Path
 import os
 from dotenv import load_dotenv
+from datetime import timedelta
 
 # --------------------------------------------------
 # BASE DIRECTORY AND ENVIRONMENT
@@ -8,7 +9,6 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Load environment variables from the project root .env file
 load_dotenv(BASE_DIR / ".env")
 
 
@@ -33,9 +33,7 @@ if not SECRET_KEY:
 
 DEBUG = env_bool("DJANGO_DEBUG")
 
-ALLOWED_HOSTS = env_list(
-    "DJANGO_ALLOWED_HOSTS"
-)
+ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS")
 
 
 # --------------------------------------------------
@@ -43,19 +41,31 @@ ALLOWED_HOSTS = env_list(
 # --------------------------------------------------
 
 INSTALLED_APPS = [
+    # Django
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    # Django REST Framework
     "rest_framework",
+    # JWT authentication
+    "rest_framework_simplejwt",
+    "rest_framework_simplejwt.token_blacklist",
+    # Third-party
     "corsheaders",
+    # Project apps
     "account",
     "catalog",
     "administration",
     "user",
 ]
+
+
+# --------------------------------------------------
+# MIDDLEWARE
+# --------------------------------------------------
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -68,24 +78,34 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
-ROOT_URLCONF = 'babydays.urls'
+
+# --------------------------------------------------
+# URL AND APPLICATION CONFIGURATION
+# --------------------------------------------------
+
+ROOT_URLCONF = "babydays.urls"
+
+WSGI_APPLICATION = "babydays.wsgi.application"
+
+
+# --------------------------------------------------
+# TEMPLATES
+# --------------------------------------------------
 
 TEMPLATES = [
     {
-        'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
-        'APP_DIRS': True,
-        'OPTIONS': {
-            'context_processors': [
-                'django.template.context_processors.request',
-                'django.contrib.auth.context_processors.auth',
-                'django.contrib.messages.context_processors.messages',
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
             ],
         },
     },
 ]
-
-WSGI_APPLICATION = 'babydays.wsgi.application'
 
 
 # --------------------------------------------------
@@ -163,9 +183,11 @@ USE_TZ = True
 # --------------------------------------------------
 
 STATIC_URL = "static/"
+
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 MEDIA_URL = "/media/"
+
 MEDIA_ROOT = BASE_DIR / "media"
 
 
@@ -176,12 +198,15 @@ MEDIA_ROOT = BASE_DIR / "media"
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 
 EMAIL_HOST = os.getenv("EMAIL_HOST", "smtp.gmail.com")
+
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 
 EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", True)
+
 EMAIL_USE_SSL = env_bool("EMAIL_USE_SSL", False)
 
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
+
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
 
 DEFAULT_FROM_EMAIL = os.getenv(
@@ -190,16 +215,14 @@ DEFAULT_FROM_EMAIL = os.getenv(
 )
 
 
-
-
 # --------------------------------------------------
 # DJANGO REST FRAMEWORK
-# SESSION AUTHENTICATION
+# JWT COOKIE AUTHENTICATION ONLY
 # --------------------------------------------------
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework.authentication.SessionAuthentication",
+        "account.authentication.CookieJWTAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
@@ -208,18 +231,49 @@ REST_FRAMEWORK = {
 
 
 # --------------------------------------------------
-# DJANGO SESSION CONFIGURATION
+# JWT CONFIGURATION
 # --------------------------------------------------
 
-SESSION_ENGINE = "django.contrib.sessions.backends.db"
+JWT_SIGNING_KEY = os.getenv("JWT_SIGNING_KEY")
 
-SESSION_COOKIE_NAME = "sessionid"
-SESSION_COOKIE_HTTPONLY = True
-SESSION_COOKIE_SECURE = not DEBUG
-SESSION_COOKIE_SAMESITE = "Lax"
+if not JWT_SIGNING_KEY:
+    raise ValueError("JWT_SIGNING_KEY is missing from environment.")
 
-SESSION_COOKIE_AGE = 60 * 60 * 24 * 7
-SESSION_EXPIRE_AT_BROWSER_CLOSE = False
+SIMPLE_JWT = {
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=5),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
+    "ROTATE_REFRESH_TOKENS": True,
+    "BLACKLIST_AFTER_ROTATION": True,
+    "UPDATE_LAST_LOGIN": False,
+    "ALGORITHM": "HS256",
+    "SIGNING_KEY": JWT_SIGNING_KEY,
+    "AUTH_HEADER_TYPES": ("Bearer",),
+    "CHECK_REVOKE_TOKEN": True,
+    "CHECK_USER_IS_ACTIVE": True,
+}
+
+
+# --------------------------------------------------
+# JWT COOKIE CONFIGURATION
+# --------------------------------------------------
+
+JWT_ACCESS_COOKIE_NAME = "access_token"
+
+JWT_REFRESH_COOKIE_NAME = "refresh_token"
+
+JWT_COOKIE_HTTPONLY = True
+
+JWT_COOKIE_SECURE = not DEBUG
+
+JWT_COOKIE_SAMESITE = "Lax"
+
+JWT_ACCESS_COOKIE_PATH = "/"
+
+JWT_REFRESH_COOKIE_PATH = "/api/accounts/"
+
+JWT_ACCESS_COOKIE_MAX_AGE = 60 * 5
+
+JWT_REFRESH_COOKIE_MAX_AGE = 60 * 60 * 24 * 7
 
 
 # --------------------------------------------------
@@ -227,8 +281,11 @@ SESSION_EXPIRE_AT_BROWSER_CLOSE = False
 # --------------------------------------------------
 
 CSRF_COOKIE_NAME = "csrftoken"
+
 CSRF_COOKIE_HTTPONLY = True
+
 CSRF_COOKIE_SECURE = not DEBUG
+
 CSRF_COOKIE_SAMESITE = "Lax"
 
 
@@ -260,6 +317,11 @@ if not DEBUG:
 
     SECURE_SSL_REDIRECT = True
 
+    SECURE_PROXY_SSL_HEADER = (
+        "HTTP_X_FORWARDED_PROTO",
+        "https",
+    )
+
     SECURE_CONTENT_TYPE_NOSNIFF = True
 
     SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
@@ -289,8 +351,14 @@ GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
 # --------------------------------------------------
 
 RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "")
+
 RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "")
+
 RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
 
 
-SITE_URL = os.getenv("SITE_URL", "http://localhost:8000")
+# --------------------------------------------------
+# SITE CONFIGURATION
+# --------------------------------------------------
+
+SITE_URL = os.getenv("SITE_URL")

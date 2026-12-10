@@ -226,7 +226,7 @@ class CartItemDetailView(APIView):
         return Response(
             {
                 "success": True,
-                "message": "Item removed from cart.",
+                "message": "Item removed from cart",
                 "data": None,
             }
         )
@@ -238,9 +238,10 @@ class WishlistView(APIView):
     def get(self, request):
         wishlist, _ = Wishlist.objects.get_or_create(user=request.user)
 
-        wishlist = Wishlist.objects.prefetch_related("items__product").get(
-            pk=wishlist.pk
-        )
+        wishlist = Wishlist.objects.prefetch_related(
+            "items__variant__product__images",
+            "items__variant__product__category",
+        ).get(pk=wishlist.pk)
 
         return Response(
             {
@@ -254,32 +255,36 @@ class WishlistView(APIView):
         )
 
     def post(self, request):
-        serializer = WishlistAddSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+        serializer = WishlistAddSerializer(
+            data=request.data,
+            context={"request": request},
+        )
 
-        product = serializer.context["product"]
+        if not serializer.is_valid():
+            return api_result(
+                False,
+                "Invalid wishlist item.",
+                serializer.errors,
+                status.HTTP_400_BAD_REQUEST,
+            )
+
+        variant = serializer.context["variant"]
 
         wishlist, _ = Wishlist.objects.get_or_create(user=request.user)
 
-        item, created = WishlistItem.objects.get_or_create(
+        wishlist_item, created = WishlistItem.objects.get_or_create(
             wishlist=wishlist,
-            product=product,
+            variant=variant,
         )
 
-        return Response(
-            {
-                "success": True,
-                "message": (
-                    "Product added to wishlist."
-                    if created
-                    else "Product is already in your wishlist."
-                ),
-                "data": WishlistItemSerializer(
-                    item,
-                    context={"request": request},
-                ).data,
-            },
-            status=(status.HTTP_201_CREATED if created else status.HTTP_200_OK),
+        return api_result(
+            True,
+            "Added to wishlist" if created else "Already in wishlist",
+            WishlistItemSerializer(
+                wishlist_item,
+                context={"request": request},
+            ).data,
+            status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
 
 
@@ -297,7 +302,7 @@ class WishlistItemDetailView(APIView):
         return Response(
             {
                 "success": True,
-                "message": "Product removed from wishlist.",
+                "message": "Product removed from wishlist",
                 "data": None,
             }
         )
@@ -612,7 +617,6 @@ class CheckoutView(APIView):
                     coupon_discount=coupon_discount,
                     payment_method=Order.PaymentMethod.COD,
                     payment_status=Order.PaymentStatus.PENDING,
-                    status=Order.Status.PLACED,
                 )
 
                 transaction.on_commit(
@@ -662,7 +666,10 @@ class CheckoutView(APIView):
             return api_result(
                 True,
                 "Order placed successfully.",
-                OrderSerializer(order).data,
+                OrderSerializer(
+                    order,
+                    context={"request": request},
+                ).data,
                 status.HTTP_201_CREATED,
             )
 
@@ -1001,7 +1008,10 @@ class VerifyRazorpayPaymentView(APIView):
                     if created
                     else "Payment and order already verified."
                 ),
-                OrderSerializer(order).data,
+                OrderSerializer(
+                    order,
+                    context={"request": request},
+                ).data,
                 status.HTTP_201_CREATED if created else status.HTTP_200_OK,
             )
 
@@ -1198,7 +1208,7 @@ class MyOrdersView(APIView):
         selected_status = request.query_params.get("status", "all")
 
         if selected_status != "all":
-            valid_statuses = [choice[0] for choice in Order.Status.choices]
+            valid_statuses = OrderItem.Status.values
 
             if selected_status not in valid_statuses:
                 return api_result(
@@ -1207,7 +1217,7 @@ class MyOrdersView(APIView):
                     status_code=status.HTTP_400_BAD_REQUEST,
                 )
 
-            orders = orders.filter(status=selected_status)
+            orders = orders.filter(items__status=selected_status).distinct()
 
         # Date filter
         selected_date = request.query_params.get("date", "all")
@@ -1308,7 +1318,10 @@ class DownloadInvoiceView(APIView):
         )
 
         # Prevent invoice download for cancelled orders
-        if order.status == "cancelled":
+        if (
+            order.items.exists()
+            and not order.items.exclude(status=OrderItem.Status.CANCELLED).exists()
+        ):
             return Response(
                 {
                     "success": False,
@@ -1330,88 +1343,153 @@ class DownloadInvoiceView(APIView):
         return response
 
 
-class CancelOrderView(APIView):
+class CancelOrderItemView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def post(self, request, order_number):
-
+    def post(self, request, order_number, item_id):
         with transaction.atomic():
-
             order = get_object_or_404(
                 Order.objects.select_for_update(),
                 order_number=order_number,
                 user=request.user,
             )
 
-            if order.status != Order.Status.PLACED:
+            item = get_object_or_404(
+                OrderItem.objects.select_for_update(),
+                pk=item_id,
+                order=order,
+            )
+
+            refund_upi_id = request.data.get("refund_upi_id", "")
+
+            if not isinstance(refund_upi_id, str):
                 return api_result(
                     False,
-                    "Shipped orders cannot be cancelled",
+                    "Invalid UPI ID.",
                     status_code=status.HTTP_400_BAD_REQUEST,
                 )
 
-            order_items = list(order.items.select_related("variant").all())
+            refund_upi_id = refund_upi_id.strip()
 
-            variant_ids = sorted(
-                {item.variant_id for item in order_items if item.variant_id is not None}
+            if order.payment_method == Order.PaymentMethod.PREPAID and not refund_upi_id:
+                return api_result(
+                    False,
+                    "UPI ID is required for prepaid order cancellation.",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # Only placed products can be cancelled.
+            if item.status != OrderItem.Status.PLACED:
+                return api_result(
+                    False,
+                    "Only placed products can be cancelled.",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # Restore stock for the cancelled product.
+            if item.variant_id:
+                ProductVariant.objects.filter(pk=item.variant_id).update(
+                    stock=F("stock") + item.quantity
+                )
+
+            # Update product cancellation status.
+            item.status = OrderItem.Status.CANCELLED
+            item.cancelled_at = timezone.now()
+            item.refund_upi_id = refund_upi_id
+
+            item.save(
+                update_fields=[
+                    "status",
+                    "cancelled_at",
+                    "refund_upi_id",
+                ]
             )
 
-            variants = {
-                variant.pk: variant
-                for variant in ProductVariant.objects.select_for_update()
-                .filter(pk__in=variant_ids)
-                .order_by("pk")
-            }
+            # Get all products that have not been cancelled.
+            remaining_items = order.items.exclude(status=OrderItem.Status.CANCELLED)
 
-            for item in order_items:
-                variant = variants.get(item.variant_id)
+            # Recalculate subtotal.
+            new_subtotal = sum(
+                (product.line_total for product in remaining_items),
+                Decimal("0.00"),
+            )
 
-                if variant:
-                    variant.stock = F("stock") + item.quantity
-                    variant.save(update_fields=["stock"])
+            # Recalculate shipping fee.
+            if not remaining_items.exists():
+                # All products are cancelled.
+                new_shipping_fee = Decimal("0.00")
 
-            order.status = Order.Status.CANCELLED
-            order.cancelled_at = timezone.now()
-            order.save(update_fields=["status", "cancelled_at", "updated_at"])
+            elif new_subtotal > Decimal("999.00"):
+                new_shipping_fee = Decimal("0.00")
+
+            else:
+                new_shipping_fee = Decimal("100.00")
+
+            # Remove the entire coupon discount.
+            order.subtotal = new_subtotal
+            order.shipping_fee = new_shipping_fee
+            order.coupon_discount = Decimal("0.00")
+
+            # Recalculate final order total.
+            order.total = new_subtotal + new_shipping_fee
+
+            order.save(
+                update_fields=[
+                    "subtotal",
+                    "shipping_fee",
+                    "coupon_discount",
+                    "total",
+                ]
+            )
+
+        # Fetch updated order details.
+        order = Order.objects.prefetch_related("items").get(pk=order.pk)
 
         return api_result(
             True,
-            "Your order has been cancelled successfully.",
-            OrderSerializer(order).data,
+            "Product cancelled successfully.",
+            OrderSerializer(
+                order,
+                context={"request": request},
+            ).data,
         )
 
 
-class ReturnOrderView(APIView):
+class ReturnOrderItemView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def post(self, request, order_number):
-
+    def post(self, request, order_number, item_id):
         serializer = ReturnRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         with transaction.atomic():
-
             order = get_object_or_404(
                 Order.objects.select_for_update(),
                 order_number=order_number,
                 user=request.user,
             )
 
-            if order.status != Order.Status.DELIVERED:
+            item = get_object_or_404(
+                OrderItem.objects.select_for_update(),
+                pk=item_id,
+                order=order,
+            )
+
+            if item.status != OrderItem.Status.DELIVERED:
                 return api_result(
                     False,
-                    "Only delivered orders can be returned.",
+                    "Only delivered products can be returned.",
                     status_code=status.HTTP_400_BAD_REQUEST,
                 )
 
-            if not order.delivered_at:
+            if not item.delivered_at:
                 return api_result(
                     False,
                     "Delivery date is unavailable. Please contact support.",
                     status_code=status.HTTP_400_BAD_REQUEST,
                 )
 
-            deadline = order.delivered_at + timedelta(hours=24)
+            deadline = item.delivered_at + timedelta(hours=24)
 
             if timezone.now() > deadline:
                 return api_result(
@@ -1420,25 +1498,37 @@ class ReturnOrderView(APIView):
                     status_code=status.HTTP_400_BAD_REQUEST,
                 )
 
-            order.status = Order.Status.RETURN_REQUESTED
-            order.return_status = Order.ReturnStatus.PENDING
-            order.return_requested_at = timezone.now()
-            order.return_reason = serializer.validated_data["reason"]
+            item.status = OrderItem.Status.RETURN_REQUESTED
+            item.return_status = OrderItem.ReturnStatus.PENDING
+            item.return_requested_at = timezone.now()
+            item.return_reason = serializer.validated_data["reason"]
+            item.refund_upi_id = serializer.validated_data["refund_upi_id"]
 
-            order.save(
+            proof = serializer.validated_data.get("proof")
+
+            if proof:
+                item.return_reason_proof = proof
+
+            item.save(
                 update_fields=[
                     "status",
                     "return_status",
                     "return_requested_at",
                     "return_reason",
-                    "updated_at",
+                    "return_reason_proof",
+                    "refund_upi_id",
                 ]
             )
 
+        order = Order.objects.prefetch_related("items").get(pk=order.pk)
+
         return api_result(
             True,
-            "Your return request has been submitted successfully.",
-            OrderSerializer(order).data,
+            "Return request submitted successfully.",
+            OrderSerializer(
+                order,
+                context={"request": request},
+            ).data,
             status.HTTP_200_OK,
         )
 
@@ -1447,32 +1537,31 @@ class OrderItemReviewView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, order_number, item_id):
-
         serializer = SubmitReviewSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         order = get_object_or_404(
-            Order.objects.prefetch_related("items__variant__product"),
+            Order,
             order_number=order_number,
             user=request.user,
         )
-
-        if order.status not in [
-            Order.Status.DELIVERED,
-            Order.Status.RETURN_REQUESTED,
-            Order.Status.RETURNED,
-        ]:
-            return api_result(
-                False,
-                "You can review products after delivery.",
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
 
         item = get_object_or_404(
             OrderItem.objects.select_related("variant__product"),
             pk=item_id,
             order=order,
         )
+
+        if item.status not in [
+            OrderItem.Status.DELIVERED,
+            OrderItem.Status.RETURN_REQUESTED,
+            OrderItem.Status.RETURNED,
+        ]:
+            return api_result(
+                False,
+                "You can review a product after delivery.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
 
         if not item.variant_id:
             return api_result(
@@ -1489,9 +1578,10 @@ class OrderItemReviewView(APIView):
         ).exists():
             return api_result(
                 False,
-                "You have already reviewed this product. You can edit your existing review from My Reviews.",
+                "You have already reviewed this product. "
+                "You can edit your existing review from My Reviews.",
                 None,
-                status_code=400,
+                status_code=status.HTTP_400_BAD_REQUEST,
             )
 
         review = ProductReview.objects.create(

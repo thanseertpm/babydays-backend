@@ -17,11 +17,14 @@ from .models import (
     ProductVariant,
     Shop,
 )
+
+from user.models import ProductReview
 from .serializers import (
     BannerSerializer,
     CategorySerializer,
     ProductSerializer,
     ProductVariantSerializer,
+    TestimonialSerializer,
 )
 
 from administration.serializers import ShopSerializer
@@ -341,11 +344,6 @@ class BannerListView(APIView):
         )
 
 
-
-
-
-
-
 class ShopView(APIView):
     permission_classes = [AllowAny]
 
@@ -365,5 +363,26 @@ class ShopView(APIView):
 
         return api_response(
             "Shop information retrieved successfully.",
+            serializer.data,
+        )
+
+
+class TestimonialListView(APIView):
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        reviews = (
+            ProductReview.objects.filter(rating__in=[4, 5])
+            .select_related("user", "product")
+            .order_by("-created_at")[:10]
+        )
+
+        serializer = TestimonialSerializer(
+            reviews,
+            many=True,
+        )
+
+        return api_response(
+            "Testimonials fetched successfully.",
             serializer.data,
         )

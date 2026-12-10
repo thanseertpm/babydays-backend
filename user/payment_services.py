@@ -417,9 +417,7 @@ def create_prepaid_order(attempt, payment_id):
             coupon_discount=locked_attempt.coupon_discount,
             payment_method=Order.PaymentMethod.PREPAID,
             payment_status=Order.PaymentStatus.PAID,
-            status=Order.Status.PLACED,
         )
-
         transaction.on_commit(
             lambda order_id=order.pk: send_order_notification_email(order_id)
         )
@@ -437,6 +435,7 @@ def create_prepaid_order(attempt, payment_id):
 
             OrderItem.objects.create(
                 order=order,
+                status=OrderItem.Status.PLACED,
                 **item_data,
             )
 

@@ -5,7 +5,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.mail import send_mail
 from django.db import models, transaction
-from django.db.models import Avg, Count, Q, Sum
+from django.db.models import Avg, Count, Prefetch, Q, Sum
 from django.db.models.functions import TruncDate, TruncMonth, TruncYear
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -38,6 +38,7 @@ from .serializers import (
     AdminCategorySerializer,
     AdminOrderManageSerializer,
     AdminOrderSerializer,
+    AdminOrderItemRequestSerializer,
     AdminProductSerializer,
     AdminProductVariantSerializer,
     AdminUserSerializer,
@@ -566,6 +567,14 @@ class AdminProductListCreateView(APIView):
 
         product_data.pop("main_image_id", None)
         product_data.pop("main_image_new_index", None)
+        uploaded_images = request.FILES.getlist("images")
+
+        if len(uploaded_images) < 2:
+            return api_error(
+                "A product must have at least 2 images.",
+                {"images": ["Upload at least 2 product images."]},
+                status.HTTP_400_BAD_REQUEST,
+            )
 
         serializer = AdminProductSerializer(
             data=product_data,
@@ -581,20 +590,20 @@ class AdminProductListCreateView(APIView):
         product = serializer.save()
 
         # Upload all new images in their original order.
-        uploaded_images = []
+        saved_images = []
 
-        for image_file in request.FILES.getlist("images"):
+        for image_file in uploaded_images:
             image = ProductMedia.objects.create(
                 product=product,
                 file=image_file,
             )
-            uploaded_images.append(image)
+            saved_images.append(image)
 
         # Save the selected main image.
         error = set_product_main_image(
             product=product,
             new_image_index=main_image_new_index,
-            uploaded_images=uploaded_images,
+            uploaded_images=saved_images,
         )
 
         if error:
@@ -649,6 +658,28 @@ class AdminProductDetailView(APIView):
         product_data.pop("main_image_id", None)
         product_data.pop("main_image_new_index", None)
 
+        uploaded_images = request.FILES.getlist("images")
+
+        # Count existing available images.
+        existing_image_count = (
+            product.images.filter(is_available=True).exclude(file="").count()
+        )
+        total_image_count = existing_image_count + len(uploaded_images)
+
+        if total_image_count < 2:
+            remaining_required = 2 - total_image_count
+
+            return api_error(
+                "A product must have at least 2 images.",
+                {
+                    "images": [
+                        f"This product needs at least "
+                        f"{remaining_required} more image(s)."
+                    ]
+                },
+                status.HTTP_400_BAD_REQUEST,
+            )
+
         serializer = AdminProductSerializer(
             product,
             data=product_data,
@@ -665,14 +696,14 @@ class AdminProductDetailView(APIView):
         product = serializer.save()
 
         # Upload newly added images.
-        uploaded_images = []
+        saved_images = []
 
-        for image_file in request.FILES.getlist("images"):
+        for image_file in uploaded_images:
             image = ProductMedia.objects.create(
                 product=product,
                 file=image_file,
             )
-            uploaded_images.append(image)
+            saved_images.append(image)
 
         # Update the main image only when a selection was submitted.
         if main_image_id not in (None, "") or main_image_new_index not in (None, ""):
@@ -680,7 +711,7 @@ class AdminProductDetailView(APIView):
                 product=product,
                 image_id=main_image_id,
                 new_image_index=main_image_new_index,
-                uploaded_images=uploaded_images,
+                uploaded_images=saved_images,
             )
 
             if error:
@@ -707,9 +738,37 @@ class AdminProductDetailView(APIView):
 class AdminProductImageDeleteView(APIView):
     permission_classes = [IsAdminUser]
 
+    @transaction.atomic
     def delete(self, request, image_id):
-        image = get_object_or_404(ProductMedia, pk=image_id)
+        image = get_object_or_404(
+            ProductMedia.objects.select_related("product"),
+            pk=image_id,
+        )
+
+        product = image.product
+
+        # Count remaining available images after deletion.
+        remaining_images = (
+            product.images.filter(is_available=True)
+            .exclude(file="")
+            .exclude(pk=image.pk)
+            .count()
+        )
+
+        if remaining_images < 2:
+            return api_error(
+                "A product must have at least 2 images.",
+                {
+                    "images": [
+                        "You cannot delete this image because "
+                        "the product must retain at least 2 images."
+                    ]
+                },
+                status.HTTP_400_BAD_REQUEST,
+            )
+
         image.delete()
+
         return api_response("Product image deleted successfully.")
 
 
@@ -768,13 +827,7 @@ class AdminOrderListView(APIView):
     permission_classes = [IsAdminUser]
     pagination_class = AdminPagination
 
-    DATE_FILTERS = {
-        "all",
-        "year",
-        "month",
-        "week",
-        "day",
-    }
+    DATE_FILTERS = {"all", "year", "month", "week", "day"}
 
     ORDERING_OPTIONS = {
         "newest": ("-created_at", "-id"),
@@ -789,21 +842,21 @@ class AdminOrderListView(APIView):
         if date_range == "day":
             return queryset.filter(created_at__date=today)
 
-        elif date_range == "week":
+        if date_range == "week":
             start_date = today - timedelta(days=today.weekday())
             return queryset.filter(
                 created_at__date__gte=start_date,
                 created_at__date__lte=today,
             )
 
-        elif date_range == "month":
+        if date_range == "month":
             start_date = today.replace(day=1)
             return queryset.filter(
                 created_at__date__gte=start_date,
                 created_at__date__lte=today,
             )
 
-        elif date_range == "year":
+        if date_range == "year":
             start_date = today.replace(month=1, day=1)
             return queryset.filter(
                 created_at__date__gte=start_date,
@@ -813,36 +866,22 @@ class AdminOrderListView(APIView):
         return queryset
 
     def get(self, request):
-        # Base queryset
-        base_queryset = (
-            Order.objects.select_related("user").prefetch_related("items").all()
-        )
+        orders = Order.objects.select_related("user").prefetch_related("items").all()
 
-        # -----------------------------------------
         # SEARCH
-        # -----------------------------------------
-
         search = request.query_params.get("search", "").strip()
 
         if search:
-            search_filter = (
+            orders = orders.filter(
                 Q(order_number__icontains=search)
                 | Q(full_name__icontains=search)
                 | Q(phone__icontains=search)
                 | Q(user__username__icontains=search)
                 | Q(user__email__icontains=search)
-            )
+            ).distinct()
 
-            base_queryset = base_queryset.filter(search_filter).distinct()
-
-        # -----------------------------------------
         # DATE FILTER
-        # -----------------------------------------
-
-        date_range = request.query_params.get(
-            "date_range",
-            "all",
-        ).strip()
+        date_range = request.query_params.get("date_range", "all").strip().lower()
 
         if date_range not in self.DATE_FILTERS:
             return api_error(
@@ -854,87 +893,51 @@ class AdminOrderListView(APIView):
                 },
             )
 
-        base_queryset = self.apply_date_filter(
-            base_queryset,
-            date_range,
-        )
+        orders = self.apply_date_filter(orders, date_range)
 
-        # -----------------------------------------
         # PAYMENT MODE FILTER
-        # -----------------------------------------
+        payment_mode = request.query_params.get("payment_mode", "all").strip().lower()
 
-        payment_mode = request.query_params.get(
-            "payment_mode",
-            "all",
-        ).strip().lower()
-
-        VALID_PAYMENT_MODES = {"all", "cod", "prepaid"}
-
-        if payment_mode not in VALID_PAYMENT_MODES:
+        if payment_mode not in {"all", "cod", "prepaid"}:
             return api_error(
                 "Invalid payment mode.",
-                {
-                    "payment_mode": [
-                        "Choose one of: all, cod, prepaid."
-                    ]
-                },
+                {"payment_mode": ["Choose one of: all, cod, prepaid."]},
             )
 
         if payment_mode == "cod":
-            base_queryset = base_queryset.filter(
-                payment_method__iexact="cod"
-            )
-
+            orders = orders.filter(payment_method__iexact="cod")
         elif payment_mode == "prepaid":
-            base_queryset = base_queryset.exclude(
-                payment_method__iexact="cod"
-            )
+            orders = orders.exclude(payment_method__iexact="cod")
 
-        # -----------------------------------------
-        # STATUS COUNTS
-        # Counts respect search and date filters,
-        # but not selected status or pagination.
-        # -----------------------------------------
+        # STATUS COUNTS: count OrderItems, not parent Orders.
+        matching_items = OrderItem.objects.filter(order__in=orders)
 
         status_counts = {
-            item["status"]: item["total"]
-            for item in (base_queryset.values("status").annotate(total=Count("id")))
+            row["status"]: row["total"]
+            for row in (matching_items.values("status").annotate(total=Count("id")))
         }
 
         status_counts = {
-            value: status_counts.get(value, 0) for value, label in Order.Status.choices
+            value: status_counts.get(value, 0)
+            for value, label in OrderItem.Status.choices
         }
 
-        # -----------------------------------------
         # STATUS FILTER
-        # -----------------------------------------
+        selected_status = request.query_params.get("status", "").strip().lower()
 
-        selected_status = request.query_params.get(
-            "status",
-            "",
-        ).strip()
-
-        valid_statuses = {value for value, label in Order.Status.choices}
+        valid_statuses = {value for value, label in OrderItem.Status.choices}
 
         if selected_status and selected_status not in valid_statuses:
             return api_error(
-                "Invalid order status.",
+                "Invalid item status.",
                 {"status": [f"Choose one of: {', '.join(sorted(valid_statuses))}"]},
             )
 
-        orders = base_queryset
-
         if selected_status:
-            orders = orders.filter(status=selected_status)
+            orders = orders.filter(items__status=selected_status).distinct()
 
-        # -----------------------------------------
         # SORTING
-        # -----------------------------------------
-
-        sort_by = request.query_params.get(
-            "sort",
-            "newest",
-        ).strip()
+        sort_by = request.query_params.get("sort", "newest").strip().lower()
 
         if sort_by not in self.ORDERING_OPTIONS:
             return api_error(
@@ -944,12 +947,8 @@ class AdminOrderListView(APIView):
 
         orders = orders.order_by(*self.ORDERING_OPTIONS[sort_by])
 
-        # -----------------------------------------
         # PAGINATION
-        # -----------------------------------------
-
         paginator = self.pagination_class()
-
         page = paginator.paginate_queryset(
             orders,
             request,
@@ -966,13 +965,13 @@ class AdminOrderListView(APIView):
             "Orders fetched successfully.",
             {
                 "count": paginator.page.paginator.count,
+                "page_size": paginator.page.paginator.per_page,
                 "next": paginator.get_next_link(),
                 "previous": paginator.get_previous_link(),
                 "results": serializer.data,
                 "status_counts": status_counts,
             },
         )
-
 
 
 class AdminCouponListCreateView(APIView):
@@ -996,9 +995,7 @@ class AdminCouponListCreateView(APIView):
             )
 
         # Sorting
-        sort_by = request.query_params.get(
-            "sort", "created_desc"
-        ).strip().lower()
+        sort_by = request.query_params.get("sort", "created_desc").strip().lower()
 
         sort_options = {
             "created_desc": ("-created_at", "-id"),
@@ -1225,80 +1222,62 @@ class AdminCouponUsageDetailView(APIView):
             ).data,
         )
 
+
 class AdminOrderManageView(APIView):
     permission_classes = [IsAdminUser]
 
-    def patch(self, request, order_number):
+    @transaction.atomic
+    def patch(self, request, order_number, item_id):
+        order = get_object_or_404(
+            Order.objects.select_for_update(),
+            order_number=order_number,
+        )
 
-        with transaction.atomic():
+        item = get_object_or_404(
+            OrderItem.objects.select_for_update().filter(order=order),
+            pk=item_id,
+        )
 
-            try:
-                order = Order.objects.select_for_update().get(order_number=order_number)
-            except Order.DoesNotExist:
-                return api_error(
-                    "Order not found.",
-                    http_status=status.HTTP_404_NOT_FOUND,
-                )
-
-            serializer = AdminOrderManageSerializer(
-                order,
-                data=request.data,
-                partial=True,
+        # This endpoint handles shipping and delivery only.
+        if "return_status" in request.data:
+            return api_error(
+                "Use the return management endpoint to update return decisions."
             )
 
-            if not serializer.is_valid():
-                return api_error(
-                    "Order validation failed.",
-                    serializer.errors,
-                )
+        new_status = request.data.get("status")
 
-            new_status = serializer.validated_data.get(
-                "status",
-                order.status,
+        if new_status not in [
+            OrderItem.Status.SHIPPED,
+            OrderItem.Status.DELIVERED,
+        ]:
+            return api_error(
+                "Only shipped or delivered status can be set here.",
+                {"status": ["Choose shipped or delivered."]},
             )
 
-            # Restore stock when cancelling a placed order.
-            if (
-                new_status == Order.Status.CANCELLED
-                and order.status != Order.Status.CANCELLED
-            ):
+        serializer = AdminOrderManageSerializer(
+            item,
+            data={"status": new_status},
+            partial=True,
+        )
 
-                order_items = list(order.items.select_related("variant").all())
+        if not serializer.is_valid():
+            return api_error(
+                "Product status validation failed.",
+                serializer.errors,
+            )
 
-                variant_ids = sorted(
-                    {
-                        item.variant_id
-                        for item in order_items
-                        if item.variant_id is not None
-                    }
-                )
+        item = serializer.save()
 
-                variants = {
-                    variant.pk: variant
-                    for variant in (
-                        ProductVariant.objects.select_for_update()
-                        .filter(pk__in=variant_ids)
-                        .order_by("pk")
-                    )
-                }
+        now = timezone.now()
 
-                for item in order_items:
-                    variant = variants.get(item.variant_id)
+        if item.status == OrderItem.Status.SHIPPED and not item.shipped_at:
+            item.shipped_at = now
+            item.save(update_fields=["shipped_at"])
 
-                    if variant:
-                        variant.stock += item.quantity
-                        variant.save(update_fields=["stock"])
-
-                order.cancelled_at = timezone.now()
-
-            # Save validated changes.
-            order = serializer.save()
-
-            if order.status == Order.Status.DELIVERED:
-                if order.delivered_at is None:
-                    order.delivered_at = timezone.now()
-
-            order.save()
+        elif item.status == OrderItem.Status.DELIVERED and not item.delivered_at:
+            item.delivered_at = now
+            item.save(update_fields=["delivered_at"])
 
         order = (
             Order.objects.select_related("user")
@@ -1307,7 +1286,7 @@ class AdminOrderManageView(APIView):
         )
 
         return api_response(
-            "Order updated successfully.",
+            "Product status updated successfully.",
             AdminOrderSerializer(
                 order,
                 context={"request": request},
@@ -1507,16 +1486,9 @@ class AdminDashboardAnalyticsView(APIView):
         start_date, end_date, error = self.get_date_range(request)
 
         if error:
-            return Response(
-                {
-                    "success": False,
-                    "message": error,
-                    "data": None,
-                },
-                status=400,
-            )
+            return api_error(error)
 
-        # All dashboard order statistics use the order creation date.
+        # Filter parent orders by order creation date.
         if request.query_params.get("period", "all") == "all":
             orders = Order.objects.all()
         else:
@@ -1524,44 +1496,33 @@ class AdminDashboardAnalyticsView(APIView):
                 created_at__date__range=(start_date, end_date)
             )
 
-        delivered = orders.filter(
-            status=Order.Status.DELIVERED
-        )
+        # Lifecycle statistics belong to OrderItem.
+        items = OrderItem.objects.filter(order__in=orders)
+
+        delivered = items.filter(status=OrderItem.Status.DELIVERED)
 
         paid_delivered = delivered.filter(
-            payment_status=Order.PaymentStatus.PAID
+            order__payment_status=Order.PaymentStatus.PAID
         )
 
-        pending = orders.filter(
+        pending = items.filter(
             status__in=[
-                Order.Status.PLACED,
-                Order.Status.SHIPPED,
+                OrderItem.Status.PLACED,
+                OrderItem.Status.SHIPPED,
             ]
         )
 
-        cancelled = orders.filter(
-            status=Order.Status.CANCELLED
-        )
+        cancelled = items.filter(status=OrderItem.Status.CANCELLED)
+        returned = items.filter(status=OrderItem.Status.RETURNED)
+        return_requested = items.filter(status=OrderItem.Status.RETURN_REQUESTED)
 
-        returned = orders.filter(
-            status=Order.Status.RETURNED
-        )
+        def item_sales(queryset):
+            return queryset.aggregate(amount=Sum("line_total"))["amount"] or Decimal(
+                "0.00"
+            )
 
-        return_requested = orders.filter(
-            status=Order.Status.RETURN_REQUESTED
-        )
-
-        def total(queryset):
-            return queryset.aggregate(
-                amount=Sum("total")
-            )["amount"] or Decimal("0.00")
-
-        def count(queryset):
-            return queryset.count()
-
-        # Revenue and order summary.
-        total_orders = count(orders)
-        delivered_count = count(delivered)
+        total_orders = orders.count()
+        delivered_order_count = delivered.values("order_id").distinct().count()
 
         average_order_value = (
             orders.aggregate(amount=Avg("total"))["amount"]
@@ -1571,56 +1532,68 @@ class AdminDashboardAnalyticsView(APIView):
 
         summary = {
             "total_orders": total_orders,
-            "delivered_orders": delivered_count,
-            "delivered_sales": self.money(total(delivered)),
-            "paid_revenue": self.money(total(paid_delivered)),
-            "pending_sales": self.money(total(pending)),
-            "cancelled_sales": self.money(total(cancelled)),
-            "returned_sales": self.money(total(returned)),
+            "delivered_orders": delivered_order_count,
+            "delivered_sales": self.money(item_sales(delivered)),
+            "paid_revenue": self.money(item_sales(paid_delivered)),
+            "pending_sales": self.money(item_sales(pending)),
+            "cancelled_sales": self.money(item_sales(cancelled)),
+            "returned_sales": self.money(item_sales(returned)),
             "average_order_value": self.money(average_order_value),
-            "return_requested_orders": count(return_requested),
+            "return_requested_orders": (
+                return_requested.values("order_id").distinct().count()
+            ),
         }
 
-        # Order status breakdown.
+        # Item status breakdown.
         status_breakdown = []
 
-        for value, label in Order.Status.choices:
-            queryset = orders.filter(status=value)
+        for value, label in OrderItem.Status.choices:
+            queryset = items.filter(status=value)
 
-            status_breakdown.append({
-                "status": value,
-                "label": label,
-                "count": count(queryset),
-                "sales": self.money(total(queryset)),
-            })
+            status_breakdown.append(
+                {
+                    "status": value,
+                    "label": label,
+                    "count": queryset.count(),
+                    "sales": self.money(item_sales(queryset)),
+                }
+            )
 
-        # Payment method breakdown.
+        # Payment method breakdown remains parent Order-level.
         payment_methods = []
 
         for value, label in Order.PaymentMethod.choices:
             queryset = orders.filter(payment_method=value)
 
-            payment_methods.append({
-                "method": value,
-                "label": label,
-                "count": count(queryset),
-                "sales": self.money(total(queryset)),
-            })
+            payment_methods.append(
+                {
+                    "method": value,
+                    "label": label,
+                    "count": queryset.count(),
+                    "sales": self.money(
+                        queryset.aggregate(amount=Sum("total"))["amount"]
+                    ),
+                }
+            )
 
-        # Payment status breakdown.
+        # Payment status breakdown remains parent Order-level.
         payment_statuses = []
 
         for value, label in Order.PaymentStatus.choices:
             queryset = orders.filter(payment_status=value)
 
-            payment_statuses.append({
-                "status": value,
-                "label": label,
-                "count": count(queryset),
-                "sales": self.money(total(queryset)),
-            })
+            payment_statuses.append(
+                {
+                    "status": value,
+                    "label": label,
+                    "count": queryset.count(),
+                    "sales": self.money(
+                        queryset.aggregate(amount=Sum("total"))["amount"]
+                    ),
+                }
+            )
 
-        # Select chart grouping based on the selected date range.
+        # Chart grouping.
         date_difference = (end_date - start_date).days
 
         if date_difference <= 90:
@@ -1633,41 +1606,36 @@ class AdminDashboardAnalyticsView(APIView):
             trunc_function = TruncYear
             grouping = "yearly"
 
-        # Delivered sales grouped by order creation date.
+        # Delivered item sales grouped by parent order creation date.
         trend_rows = (
-            delivered
-            .annotate(period=trunc_function("created_at"))
+            delivered.annotate(period=trunc_function("order__created_at"))
             .values("period")
             .annotate(
-                sales=Sum("total"),
+                sales=Sum("line_total"),
                 paid_revenue=Sum(
-                    "total",
-                    filter=Q(
-                        payment_status=Order.PaymentStatus.PAID
-                    ),
+                    "line_total",
+                    filter=Q(order__payment_status=Order.PaymentStatus.PAID),
                 ),
-                order_count=Count("id"),
+                order_count=Count("order_id", distinct=True),
             )
             .order_by("period")
         )
 
         revenue_trend = []
 
-        for item in trend_rows:
-            period_value = item["period"]
+        for row in trend_rows:
+            revenue_trend.append(
+                {
+                    "date": row["period"].strftime("%Y-%m-%d"),
+                    "sales": self.money(row["sales"]),
+                    "paid_revenue": self.money(row["paid_revenue"]),
+                    "orders": row["order_count"],
+                }
+            )
 
-            revenue_trend.append({
-                "date": period_value.strftime("%Y-%m-%d"),
-                "sales": self.money(item["sales"]),
-                "paid_revenue": self.money(item["paid_revenue"]),
-                "orders": item["order_count"],
-            })
-
-        # Top 10 products by quantity sold in delivered orders.
+        # Top products by quantity sold in delivered items.
         top_products = (
-            OrderItem.objects
-            .filter(order__in=delivered)
-            .values("product_title")
+            delivered.values("product_title")
             .annotate(
                 quantity_sold=Sum("quantity"),
                 sales=Sum("line_total"),
@@ -1677,17 +1645,16 @@ class AdminDashboardAnalyticsView(APIView):
 
         product_data = [
             {
-                "product_title": item["product_title"],
-                "quantity_sold": item["quantity_sold"],
-                "sales": self.money(item["sales"]),
+                "product_title": row["product_title"],
+                "quantity_sold": row["quantity_sold"],
+                "sales": self.money(row["sales"]),
             }
-            for item in top_products
+            for row in top_products
         ]
 
-        return Response({
-            "success": True,
-            "message": "Analytics fetched successfully.",
-            "data": {
+        return api_response(
+            "Analytics fetched successfully.",
+            {
                 "date_range": {
                     "start_date": start_date.isoformat(),
                     "end_date": end_date.isoformat(),
@@ -1701,8 +1668,7 @@ class AdminDashboardAnalyticsView(APIView):
                 "payment_statuses": payment_statuses,
                 "top_products": product_data,
             },
-        })
-
+        )
 
 
 class AdminReturnRequestListView(APIView):
@@ -1710,66 +1676,77 @@ class AdminReturnRequestListView(APIView):
     pagination_class = AdminPagination
 
     def get(self, request):
-        returns = (
-            Order.objects
-            .select_related("user")
-            .prefetch_related("items")
-            .exclude(return_status=Order.ReturnStatus.NONE)
+        return_statuses = [
+            OrderItem.ReturnStatus.PENDING,
+            OrderItem.ReturnStatus.APPROVED,
+            OrderItem.ReturnStatus.COMPLETED,
+            OrderItem.ReturnStatus.REJECTED,
+        ]
+
+        selected_status = (
+            request.query_params.get("return_status", "all").strip().lower()
         )
 
-        # Search
-        search = request.query_params.get("search", "").strip()
-
-        if search:
-            returns = returns.filter(
-                Q(order_number__icontains=search)
-                | Q(full_name__icontains=search)
-                | Q(phone__icontains=search)
-                | Q(user__username__icontains=search)
-                | Q(user__email__icontains=search)
-                | Q(return_reason__icontains=search)
-            )
-
-        # Return status filter
-        selected_status = request.query_params.get(
-            "return_status", "all"
-        ).strip().lower()
-
-        valid_statuses = {
-            "all",
-            Order.ReturnStatus.PENDING,
-            Order.ReturnStatus.APPROVED,
-            Order.ReturnStatus.REJECTED,
-        }
+        valid_statuses = {"all", *return_statuses}
 
         if selected_status not in valid_statuses:
             return api_error(
                 "Invalid return status.",
-                {"return_status": ["Choose all, pending, approved or rejected."]},
+                {
+                    "return_status": [
+                        "Choose all, pending, approved, completed or rejected."
+                    ]
+                },
             )
 
+        # Each result represents one OrderItem.
+        returns = OrderItem.objects.filter(
+            return_status__in=return_statuses
+        ).select_related(
+            "order",
+            "order__user",
+            "variant",
+        )
+
+        # Status filter.
         if selected_status != "all":
             returns = returns.filter(return_status=selected_status)
 
-        # Counts are independent of the selected return status.
+        # Search.
+        search = request.query_params.get("search", "").strip()
+
+        if search:
+            returns = returns.filter(
+                Q(order__order_number__icontains=search)
+                | Q(order__full_name__icontains=search)
+                | Q(order__phone__icontains=search)
+                | Q(order__user__username__icontains=search)
+                | Q(order__user__email__icontains=search)
+                | Q(product_title__icontains=search)
+                | Q(return_reason__icontains=search)
+                | Q(refund_upi_id__icontains=search)
+            )
+
+        # Counts are independent of the selected status/search.
         status_counts = {
-            item["return_status"]: item["total"]
-            for item in (
-                Order.objects
-                .exclude(return_status=Order.ReturnStatus.NONE)
+            row["return_status"]: row["total"]
+            for row in (
+                OrderItem.objects.filter(return_status__in=return_statuses)
                 .values("return_status")
                 .annotate(total=Count("id"))
             )
         }
 
         status_counts = {
-            value: status_counts.get(value, 0)
-            for value, label in Order.ReturnStatus.choices
-            if value != Order.ReturnStatus.NONE
+            value: status_counts.get(value, 0) for value in return_statuses
         }
 
-        returns = returns.order_by("-return_requested_at", "-id")
+        returns = returns.order_by(
+            "-return_requested_at",
+            "-id",
+        )
 
+        # Pagination.
         paginator = self.pagination_class()
 
         page = paginator.paginate_queryset(
@@ -1778,7 +1755,7 @@ class AdminReturnRequestListView(APIView):
             view=self,
         )
 
-        serializer = AdminOrderSerializer(
+        serializer = AdminOrderItemRequestSerializer(
             page,
             many=True,
             context={"request": request},
@@ -1801,18 +1778,16 @@ class AdminReturnRequestManageView(APIView):
     permission_classes = [IsAdminUser]
 
     @transaction.atomic
-    def patch(self, request, order_number):
-        try:
-            order = (
-                Order.objects
-                .select_for_update()
-                .get(order_number=order_number)
-            )
-        except Order.DoesNotExist:
-            return api_error(
-                "Return request not found.",
-                http_status=status.HTTP_404_NOT_FOUND,
-            )
+    def patch(self, request, order_number, item_id):
+        order = get_object_or_404(
+            Order.objects.select_for_update(),
+            order_number=order_number,
+        )
+
+        item = get_object_or_404(
+            OrderItem.objects.select_for_update().filter(order=order),
+            pk=item_id,
+        )
 
         action = request.data.get("action", "").strip().lower()
         admin_note = request.data.get("return_admin_note", "")
@@ -1831,30 +1806,27 @@ class AdminReturnRequestManageView(APIView):
         # APPROVE / REJECT
         if action in {"approve", "reject"}:
 
-            if order.return_status != Order.ReturnStatus.PENDING:
+            if (
+                item.status != OrderItem.Status.RETURN_REQUESTED
+                or item.return_status != OrderItem.ReturnStatus.PENDING
+            ):
                 return api_error(
                     "Only pending return requests can be approved or rejected.",
                     http_status=status.HTTP_409_CONFLICT,
                 )
 
-            if order.status != Order.Status.RETURN_REQUESTED:
-                return api_error(
-                    "This order is not awaiting a return decision.",
-                    http_status=status.HTTP_409_CONFLICT,
-                )
-
             if action == "approve":
-                order.return_status = Order.ReturnStatus.APPROVED
+                item.return_status = OrderItem.ReturnStatus.APPROVED
 
             else:
-                order.return_status = Order.ReturnStatus.REJECTED
+                item.return_status = OrderItem.ReturnStatus.REJECTED
 
-                # The customer keeps the delivered order.
-                order.status = Order.Status.DELIVERED
+                # Customer keeps the delivered product.
+                item.status = OrderItem.Status.DELIVERED
 
-            order.return_admin_note = admin_note
+            item.return_admin_note = admin_note
 
-            order.save(
+            item.save(
                 update_fields=[
                     "status",
                     "return_status",
@@ -1865,69 +1837,56 @@ class AdminReturnRequestManageView(APIView):
         # MARK AS RECEIVED
         elif action == "received":
 
-            if order.return_status != Order.ReturnStatus.APPROVED:
+            if (
+                item.status != OrderItem.Status.RETURN_REQUESTED
+                or item.return_status != OrderItem.ReturnStatus.APPROVED
+            ):
                 return api_error(
                     "Only approved returns can be marked as received.",
                     http_status=status.HTTP_409_CONFLICT,
                 )
 
-            if order.status != Order.Status.RETURN_REQUESTED:
-                return api_error(
-                    "This order is not awaiting returned products.",
-                    http_status=status.HTTP_409_CONFLICT,
+            # Lock and restore stock for this returned product only.
+            if item.variant_id:
+                variant = get_object_or_404(
+                    ProductVariant.objects.select_for_update(),
+                    pk=item.variant_id,
                 )
 
-            # Restore stock only after the returned product is received.
-            order_items = list(
-                order.items.select_for_update().all()
-            )
-
-            quantities_by_variant = {}
-
-            for item in order_items:
-                if item.variant_id is not None:
-                    quantities_by_variant[item.variant_id] = (
-                        quantities_by_variant.get(item.variant_id, 0)
-                        + item.quantity
-                    )
-
-            variant_ids = sorted(quantities_by_variant.keys())
-
-            variants = list(
-                ProductVariant.objects
-                .select_for_update()
-                .filter(pk__in=variant_ids)
-                .order_by("pk")
-            )
-
-            for variant in variants:
-                variant.stock += quantities_by_variant[variant.pk]
+                variant.stock += item.quantity
                 variant.save(update_fields=["stock"])
 
-            order.status = Order.Status.RETURNED
-            order.return_admin_note = admin_note or order.return_admin_note
+            item.status = OrderItem.Status.RETURNED
+            item.return_status = OrderItem.ReturnStatus.COMPLETED
+            item.returned_at = timezone.now()
 
-            order.save(
+            if admin_note:
+                item.return_admin_note = admin_note
+
+            item.save(
                 update_fields=[
                     "status",
+                    "returned_at",
+                    "return_status",
                     "return_admin_note",
                 ]
             )
 
-        order = (
-            Order.objects
-            .select_related("user")
-            .prefetch_related("items")
-            .get(pk=order.pk)
-        )
+        # Return the updated item for every action.
+        item = OrderItem.objects.select_related(
+            "order",
+            "order__user",
+            "variant",
+        ).get(pk=item.pk)
 
         return api_response(
             "Return request updated successfully.",
-            AdminOrderSerializer(
-                order,
+            AdminOrderItemRequestSerializer(
+                item,
                 context={"request": request},
             ).data,
         )
+
 
 # ---------------- BANNERS ----------------
 
@@ -1951,11 +1910,7 @@ class AdminBannerListCreateView(APIView):
             )
 
         # Active filter
-        selected_status = (
-            request.query_params.get("status", "all")
-            .strip()
-            .lower()
-        )
+        selected_status = request.query_params.get("status", "all").strip().lower()
 
         if selected_status not in {"all", "active", "inactive"}:
             return api_error(
@@ -1970,10 +1925,14 @@ class AdminBannerListCreateView(APIView):
             banners = banners.filter(is_active=False)
 
         # Sorting
-        sort_by = request.query_params.get(
-            "sort",
-            "display_asc",
-        ).strip().lower()
+        sort_by = (
+            request.query_params.get(
+                "sort",
+                "display_asc",
+            )
+            .strip()
+            .lower()
+        )
 
         sort_options = {
             "display_asc": ("display_order", "-created_at"),
@@ -2098,10 +2057,6 @@ class AdminBannerDetailView(APIView):
         return api_response("Banner deleted successfully.")
 
 
-
-
-
-
 class AdminShopView(APIView):
     permission_classes = [IsAdminUser]
     parser_classes = [JSONParser, FormParser, MultiPartParser]
@@ -2110,30 +2065,37 @@ class AdminShopView(APIView):
         shop = Shop.objects.filter(pk=1).first()
 
         if not shop:
-            return Response({
-                "success": True,
-                "message": "Shop information not created yet.",
-                "data": None,
-            })
+            return Response(
+                {
+                    "success": True,
+                    "message": "Shop information not created yet.",
+                    "data": None,
+                }
+            )
 
         serializer = ShopSerializer(
             shop,
             context={"request": request},
         )
 
-        return Response({
-            "success": True,
-            "message": "Shop information retrieved successfully.",
-            "data": serializer.data,
-        })
+        return Response(
+            {
+                "success": True,
+                "message": "Shop information retrieved successfully.",
+                "data": serializer.data,
+            }
+        )
 
     def post(self, request):
         if Shop.objects.filter(pk=1).exists():
-            return Response({
-                "success": False,
-                "message": "Shop information already exists. Use update instead.",
-                "data": None,
-            }, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {
+                    "success": False,
+                    "message": "Shop information already exists. Use update instead.",
+                    "data": None,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         serializer = ShopSerializer(
             data=request.data,
@@ -2143,27 +2105,36 @@ class AdminShopView(APIView):
         if serializer.is_valid():
             serializer.save(id=1)
 
-            return Response({
-                "success": True,
-                "message": "Shop information created successfully.",
-                "data": serializer.data,
-            }, status=status.HTTP_201_CREATED)
+            return Response(
+                {
+                    "success": True,
+                    "message": "Shop information created successfully.",
+                    "data": serializer.data,
+                },
+                status=status.HTTP_201_CREATED,
+            )
 
-        return Response({
-            "success": False,
-            "message": "Invalid shop information.",
-            "data": serializer.errors,
-        }, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {
+                "success": False,
+                "message": "Invalid shop information.",
+                "data": serializer.errors,
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     def patch(self, request):
         shop = Shop.objects.filter(pk=1).first()
 
         if not shop:
-            return Response({
-                "success": False,
-                "message": "Shop information does not exist. Create it first.",
-                "data": None,
-            }, status=status.HTTP_404_NOT_FOUND)
+            return Response(
+                {
+                    "success": False,
+                    "message": "Shop information does not exist. Create it first.",
+                    "data": None,
+                },
+                status=status.HTTP_404_NOT_FOUND,
+            )
 
         serializer = ShopSerializer(
             shop,
@@ -2175,14 +2146,80 @@ class AdminShopView(APIView):
         if serializer.is_valid():
             serializer.save()
 
-            return Response({
-                "success": True,
-                "message": "Shop information updated successfully.",
-                "data": serializer.data,
-            })
+            return Response(
+                {
+                    "success": True,
+                    "message": "Shop information updated successfully.",
+                    "data": serializer.data,
+                }
+            )
 
-        return Response({
-            "success": False,
-            "message": "Invalid shop information.",
-            "data": serializer.errors,
-        }, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {
+                "success": False,
+                "message": "Invalid shop information.",
+                "data": serializer.errors,
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+
+class AdminRefundRequestListView(APIView):
+    permission_classes = [IsAdminUser]
+    pagination_class = AdminPagination
+
+    def get(self, request):
+        refund_items = OrderItem.objects.filter(
+            status=OrderItem.Status.CANCELLED,
+            order__payment_method=Order.PaymentMethod.PREPAID,
+            order__payment_status=Order.PaymentStatus.PAID,
+        ).select_related(
+            "order",
+            "order__user",
+            "variant",
+        )
+
+        # Search.
+        search = request.query_params.get("search", "").strip()
+
+        if search:
+            refund_items = refund_items.filter(
+                Q(order__order_number__icontains=search)
+                | Q(order__full_name__icontains=search)
+                | Q(order__phone__icontains=search)
+                | Q(order__user__username__icontains=search)
+                | Q(order__user__email__icontains=search)
+                | Q(product_title__icontains=search)
+                | Q(refund_upi_id__icontains=search)
+            )
+
+        refund_items = refund_items.order_by(
+            "-cancelled_at",
+            "-id",
+        )
+
+        # Pagination.
+        paginator = self.pagination_class()
+
+        page = paginator.paginate_queryset(
+            refund_items,
+            request,
+            view=self,
+        )
+
+        serializer = AdminOrderItemRequestSerializer(
+            page,
+            many=True,
+            context={"request": request},
+        )
+
+        return api_response(
+            "Refund requests fetched successfully.",
+            {
+                "count": paginator.page.paginator.count,
+                "page_size": paginator.page.paginator.per_page,
+                "next": paginator.get_next_link(),
+                "previous": paginator.get_previous_link(),
+                "results": serializer.data,
+            },
+        )

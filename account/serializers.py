@@ -31,10 +31,13 @@ class SignupSerializer(serializers.Serializer):
                 "Username must contain at least 3 characters."
             )
 
-        if User.objects.filter(username__iexact=value).exists():
+        if sum(char.isalpha() for char in value) < 3:
             raise serializers.ValidationError(
-                "This username is already taken."
+                "Username must contain at least 3 alphabetic characters."
             )
+
+        if User.objects.filter(username__iexact=value).exists():
+            raise serializers.ValidationError("This username is already taken.")
 
         return value
 
@@ -58,9 +61,7 @@ class SignupSerializer(serializers.Serializer):
 
     def validate_otp(self, value):
         if not value.isdigit():
-            raise serializers.ValidationError(
-                "OTP must contain only digits."
-            )
+            raise serializers.ValidationError("OTP must contain only digits.")
 
         return value
 
@@ -78,9 +79,7 @@ class LoginSerializer(serializers.Serializer):
 
 class SendOTPSerializer(serializers.Serializer):
     email = serializers.EmailField()
-    purpose = serializers.ChoiceField(
-        choices=["signup", "reset"]
-    )
+    purpose = serializers.ChoiceField(choices=["signup", "reset"])
     username = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -95,35 +94,22 @@ class SendOTPSerializer(serializers.Serializer):
             username = attrs.get("username", "").strip()
 
             if len(username) < 3:
-                raise serializers.ValidationError({
-                    "username": "Username must contain at least 3 characters."
-                })
+                raise serializers.ValidationError(
+                    {"username": "Username must contain at least 3 characters."}
+                )
+
+            if sum(char.isalpha() for char in username) < 3:
+                raise serializers.ValidationError(
+                    {
+                        "username": (
+                            "Username must contain at least 3 alphabetic characters."
+                        )
+                    }
+                )
 
             attrs["username"] = username
 
         return attrs
-
-
-class VerifyOTPSerializer(serializers.Serializer):
-    email = serializers.EmailField()
-    otp = serializers.CharField(
-        min_length=6,
-        max_length=6,
-    )
-    purpose = serializers.ChoiceField(
-        choices=["signup", "reset"]
-    )
-
-    def validate_email(self, value):
-        return value.strip().lower()
-
-    def validate_otp(self, value):
-        if not value.isdigit():
-            raise serializers.ValidationError(
-                "OTP must contain only digits."
-            )
-
-        return value
 
 
 class ResetPasswordSerializer(serializers.Serializer):
@@ -149,29 +135,23 @@ class ResetPasswordSerializer(serializers.Serializer):
 
     def validate_otp(self, value):
         if not value.isdigit():
-            raise serializers.ValidationError(
-                "OTP must contain only digits."
-            )
+            raise serializers.ValidationError("OTP must contain only digits.")
 
         return value
 
     def validate(self, attrs):
         if attrs["password"] != attrs["confirm_password"]:
-            raise serializers.ValidationError({
-                "confirm_password": "Passwords do not match."
-            })
+            raise serializers.ValidationError(
+                {"confirm_password": "Passwords do not match."}
+            )
 
-        user = User.objects.filter(
-            email__iexact=attrs["email"]
-        ).first()
+        user = User.objects.filter(email__iexact=attrs["email"]).first()
 
         if user:
             try:
                 validate_password(attrs["password"], user=user)
             except DjangoValidationError as exc:
-                raise serializers.ValidationError({
-                    "password": list(exc.messages)
-                })
+                raise serializers.ValidationError({"password": list(exc.messages)})
 
         return attrs
 
@@ -196,28 +176,72 @@ class ChangePasswordSerializer(serializers.Serializer):
         user = self.context["request"].user
 
         if not user.check_password(attrs["current_password"]):
-            raise serializers.ValidationError({
-                "current_password": "Your current password is incorrect."
-            })
+            raise serializers.ValidationError(
+                {"current_password": "Your current password is incorrect."}
+            )
 
         if attrs["new_password"] != attrs["confirm_password"]:
-            raise serializers.ValidationError({
-                "confirm_password": "The passwords do not match."
-            })
+            raise serializers.ValidationError(
+                {"confirm_password": "The passwords do not match."}
+            )
 
         if user.check_password(attrs["new_password"]):
-            raise serializers.ValidationError({
-                "new_password": (
-                    "Your new password must be different from "
-                    "your current password."
-                )
-            })
+            raise serializers.ValidationError(
+                {
+                    "new_password": (
+                        "Your new password must be different from "
+                        "your current password."
+                    )
+                }
+            )
 
         try:
             validate_password(attrs["new_password"], user=user)
         except DjangoValidationError as exc:
-            raise serializers.ValidationError({
-                "new_password": list(exc.messages)
-            })
+            raise serializers.ValidationError({"new_password": list(exc.messages)})
 
         return attrs
+
+
+class ChangeUsernameSerializer(serializers.Serializer):
+    username = serializers.CharField(
+        min_length=3,
+        max_length=150,
+    )
+    current_password = serializers.CharField(
+        write_only=True,
+        trim_whitespace=False,
+    )
+
+    def validate_username(self, value):
+        value = value.strip()
+
+        if len(value) < 3:
+            raise serializers.ValidationError(
+                "Username must contain at least 3 characters."
+            )
+
+        if sum(char.isalpha() for char in value) < 3:
+            raise serializers.ValidationError(
+                "Username must contain at least 3 alphabetic characters."
+            )
+
+        user = self.context["request"].user
+
+        # Reject the current username, ignoring letter case.
+        if value.casefold() == user.username.casefold():
+            raise serializers.ValidationError("This is already your current username.")
+
+        # Username must be unique, ignoring letter case.
+        if User.objects.filter(username__iexact=value).exclude(pk=user.pk).exists():
+            raise serializers.ValidationError("This username is already taken.")
+
+        return value
+
+    def validate_current_password(self, value):
+        user = self.context["request"].user
+
+        if not user.check_password(value):
+            raise serializers.ValidationError("Your current password is incorrect.")
+
+        return value

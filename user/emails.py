@@ -96,7 +96,6 @@ def send_order_notification_email(order_id):
                     <p>
                         <strong>Order Number:</strong> {escape(order.order_number)}<br>
                         <strong>Date:</strong> {order_date.strftime("%d %b %Y, %I:%M %p")}<br>
-                        <strong>Status:</strong> {escape(order.get_status_display())}
                     </p>
 
                     <hr>

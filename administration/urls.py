@@ -26,6 +26,7 @@ from .views import (
     AdminBannerListCreateView,
     AdminBannerDetailView,
     AdminShopView,
+    AdminRefundRequestListView,
 )
 
 urlpatterns = [
@@ -65,7 +66,7 @@ urlpatterns = [
     ),
     path("orders/", AdminOrderListView.as_view(), name="admin-orders"),
     path(
-        "orders/<str:order_number>/manage/",
+        "orders/<str:order_number>/items/<int:item_id>/manage/",
         AdminOrderManageView.as_view(),
         name="admin-order-manage",
     ),
@@ -110,9 +111,14 @@ urlpatterns = [
         name="admin-return-requests",
     ),
     path(
-        "returns/<str:order_number>/manage/",
+        "returns/<str:order_number>/items/<int:item_id>/manage/",
         AdminReturnRequestManageView.as_view(),
         name="admin-return-manage",
+    ),
+    path(
+        "refunds/",
+        AdminRefundRequestListView.as_view(),
+        name="admin-refund-requests",
     ),
     path(
         "contacts/",

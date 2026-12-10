@@ -1,3 +1,4 @@
+import re
 from datetime import timedelta
 from decimal import Decimal
 
@@ -182,44 +183,61 @@ class CartSerializer(serializers.ModelSerializer):
 
 
 class WishlistAddSerializer(serializers.Serializer):
-    product_id = serializers.IntegerField(min_value=1)
+    variant_id = serializers.IntegerField(min_value=1)
 
-    def validate_product_id(self, value):
+    def validate_variant_id(self, value):
         try:
-            product = Product.objects.get(
-                pk=value,
-                is_active=True,
+            variant = ProductVariant.objects.select_related("product").get(
+                id=value,
+                is_available=True,
+                product__is_active=True,
             )
-        except Product.DoesNotExist:
-            raise serializers.ValidationError("Product not found or unavailable.")
+        except ProductVariant.DoesNotExist:
+            raise serializers.ValidationError("This product option is unavailable.")
 
-        self.context["product"] = product
+        self.context["variant"] = variant
         return value
 
 
 class WishlistItemSerializer(serializers.ModelSerializer):
     product_id = serializers.IntegerField(
-        source="product.id",
+        source="variant.product.id",
         read_only=True,
     )
     product_title = serializers.CharField(
-        source="product.title",
+        source="variant.product.title",
         read_only=True,
     )
     product_slug = serializers.CharField(
-        source="product.slug",
+        source="variant.product.slug",
         read_only=True,
     )
     category_slug = serializers.CharField(
-        source="product.category.slug",
+        source="variant.product.category.slug",
         read_only=True,
     )
     main_image = serializers.SerializerMethodField()
-    variant_id = serializers.SerializerMethodField()
+    variant_id = serializers.IntegerField(
+        source="variant.id",
+        read_only=True,
+    )
     variant_label = serializers.SerializerMethodField()
-    price = serializers.SerializerMethodField()
-    mrp = serializers.SerializerMethodField()
-    stock = serializers.SerializerMethodField()
+    price = serializers.DecimalField(
+        source="variant.price",
+        max_digits=10,
+        decimal_places=2,
+        read_only=True,
+    )
+    mrp = serializers.DecimalField(
+        source="variant.mrp",
+        max_digits=10,
+        decimal_places=2,
+        read_only=True,
+    )
+    stock = serializers.IntegerField(
+        source="variant.stock",
+        read_only=True,
+    )
 
     class Meta:
         model = WishlistItem
@@ -240,7 +258,7 @@ class WishlistItemSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_main_image(self, obj):
-        media_files = obj.product.images.all()
+        media_files = obj.variant.product.images.all()
 
         media = next(
             (
@@ -265,24 +283,8 @@ class WishlistItemSerializer(serializers.ModelSerializer):
 
         return request.build_absolute_uri(url) if request else url
 
-    def get_available_variant(self, obj):
-        return (
-            obj.product.variants.filter(
-                is_available=True,
-            )
-            .order_by("id")
-            .first()
-        )
-
-    def get_variant_id(self, obj):
-        variant = self.get_available_variant(obj)
-        return variant.id if variant else None
-
     def get_variant_label(self, obj):
-        variant = self.get_available_variant(obj)
-
-        if not variant:
-            return None
+        variant = obj.variant
 
         parts = [
             getattr(variant, "type", None),
@@ -290,18 +292,6 @@ class WishlistItemSerializer(serializers.ModelSerializer):
         ]
 
         return " : ".join(str(part) for part in parts if part)
-
-    def get_price(self, obj):
-        variant = self.get_available_variant(obj)
-        return variant.price if variant else None
-
-    def get_mrp(self, obj):
-        variant = self.get_available_variant(obj)
-        return variant.mrp if variant else None
-
-    def get_stock(self, obj):
-        variant = self.get_available_variant(obj)
-        return variant.stock if variant else 0
 
 
 class WishlistSerializer(serializers.ModelSerializer):
@@ -356,13 +346,109 @@ class ProductReviewSerializer(serializers.ModelSerializer):
 
 
 class AddressSerializer(serializers.ModelSerializer):
+
     class Meta:
         model = Address
         exclude = ["user"]
         read_only_fields = ["id", "created_at", "updated_at"]
 
+    def validate_full_name(self, value):
+        value = value.strip()
+
+        if len(value) < 2:
+            raise serializers.ValidationError(
+                "Full name must contain at least 2 characters."
+            )
+
+        if not re.fullmatch(r"[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .'-]*", value):
+            raise serializers.ValidationError(
+                "Full name can contain only letters, spaces, dots, apostrophes, and hyphens."
+            )
+
+        return value
+
+    def validate_phone(self, value):
+        value = value.strip()
+
+        # Accept 10-digit Indian mobile numbers or +91 followed by 10 digits.
+        if not re.fullmatch(r"(?:\+91)?[6-9]\d{9}", value):
+            raise serializers.ValidationError(
+                "Enter a valid 10-digit Indian mobile number."
+            )
+
+        return value
+
+    def validate_address_line1(self, value):
+        value = value.strip()
+
+        if len(value) < 5:
+            raise serializers.ValidationError(
+                "Address must contain at least 5 characters."
+            )
+
+        return value
+
+    def validate_address_line2(self, value):
+        return value.strip()
+
+    def validate_landmark(self, value):
+        return value.strip()
+
+    def validate_city(self, value):
+        value = value.strip()
+
+        if len(value) < 2:
+            raise serializers.ValidationError(
+                "City must contain at least 2 characters."
+            )
+
+        if not re.fullmatch(r"[A-Za-zÀ-ÿ .'-]+", value):
+            raise serializers.ValidationError("Enter a valid city name.")
+
+        return value
+
+    def validate_state(self, value):
+        value = value.strip()
+
+        if len(value) < 2:
+            raise serializers.ValidationError(
+                "State must contain at least 2 characters."
+            )
+
+        if not re.fullmatch(r"[A-Za-zÀ-ÿ .'-]+", value):
+            raise serializers.ValidationError("Enter a valid state name.")
+
+        return value
+
+    def validate_postal_code(self, value):
+        value = value.strip()
+
+        if not re.fullmatch(r"[1-9][0-9]{5}", value):
+            raise serializers.ValidationError("Enter a valid 6-digit Indian PIN code.")
+
+        return value
+
+    def validate_country(self, value):
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError("Country is required.")
+
+        return value
+
+    def validate_address_type(self, value):
+        allowed_types = ["home", "work", "other"]
+
+        if value not in allowed_types:
+            raise serializers.ValidationError(
+                "Address type must be Home, Work, or Other."
+            )
+
+        return value
+
     def create(self, validated_data):
         request = self.context["request"]
+
         address = Address.objects.create(
             user=request.user,
             **validated_data,
@@ -386,6 +472,12 @@ class OrderItemSerializer(serializers.ModelSerializer):
     has_reviewed = serializers.SerializerMethodField()
     review_rating = serializers.SerializerMethodField()
 
+    can_cancel = serializers.SerializerMethodField()
+    can_return = serializers.SerializerMethodField()
+    can_review = serializers.SerializerMethodField()
+    return_deadline = serializers.SerializerMethodField()
+    return_reason_proof_url = serializers.SerializerMethodField()
+
     class Meta:
         model = OrderItem
         fields = [
@@ -397,14 +489,36 @@ class OrderItemSerializer(serializers.ModelSerializer):
             "mrp",
             "quantity",
             "line_total",
+            # Item-specific lifecycle
+            "status",
+            "shipped_at",
+            "delivered_at",
+            "cancelled_at",
+            # Item-specific return information
+            "return_requested_at",
+            "return_reason",
+            "return_reason_proof_url",
+            "return_status",
+            "return_admin_note",
+            "returned_at",
+            "return_deadline",
+            "refund_upi_id",
+            # Available customer actions
+            "can_cancel",
+            "can_return",
+            "can_review",
             "has_reviewed",
             "review_rating",
         ]
+        read_only_fields = fields
 
     def get_review(self, obj):
         request = self.context.get("request")
 
         if not request or not request.user.is_authenticated:
+            return None
+
+        if not obj.variant_id:
             return None
 
         return ProductReview.objects.filter(
@@ -419,17 +533,47 @@ class OrderItemSerializer(serializers.ModelSerializer):
         review = self.get_review(obj)
         return review.rating if review else None
 
+    def get_can_cancel(self, obj):
+        return obj.status == OrderItem.Status.PLACED
+
+    def get_return_deadline(self, obj):
+        if not obj.delivered_at:
+            return None
+
+        return obj.delivered_at + timedelta(hours=24)
+
+    def get_can_return(self, obj):
+        if obj.status != OrderItem.Status.DELIVERED:
+            return False
+
+        if not obj.delivered_at:
+            return False
+
+        deadline = obj.delivered_at + timedelta(hours=24)
+
+        return timezone.now() <= deadline
+
+    def get_can_review(self, obj):
+        return obj.status in [
+            OrderItem.Status.DELIVERED,
+            OrderItem.Status.RETURN_REQUESTED,
+            OrderItem.Status.RETURNED,
+        ]
+
+    def get_return_reason_proof_url(self, obj):
+        if not obj.return_reason_proof:
+            return None
+
+        request = self.context.get("request")
+        url = obj.return_reason_proof.url
+
+        return request.build_absolute_uri(url) if request else url
+
 
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(many=True, read_only=True)
 
     delivery_address = serializers.SerializerMethodField()
-
-    can_cancel = serializers.SerializerMethodField()
-    can_return = serializers.SerializerMethodField()
-    can_review = serializers.SerializerMethodField()
-
-    return_deadline = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -448,18 +592,7 @@ class OrderSerializer(serializers.ModelSerializer):
             "total",
             "payment_method",
             "payment_status",
-            "status",
             "created_at",
-            "delivered_at",
-            "return_requested_at",
-            "return_reason",
-            "return_status",
-            "return_admin_note",
-            "return_deadline",
-            "can_cancel",
-            "can_return",
-            "can_review",
-            "cancelled_at",
         ]
 
     def get_delivery_address(self, obj):
@@ -474,28 +607,6 @@ class OrderSerializer(serializers.ModelSerializer):
             "postal_code": obj.postal_code,
             "country": obj.country,
         }
-
-    def get_can_cancel(self, obj):
-        return obj.status == Order.Status.PLACED
-
-    def get_return_deadline(self, obj):
-        if not obj.delivered_at:
-            return None
-
-        return obj.delivered_at + timedelta(hours=24)
-
-    def get_can_return(self, obj):
-        if obj.status != Order.Status.DELIVERED or not obj.delivered_at:
-            return False
-
-        return timezone.now() <= (obj.delivered_at + timedelta(hours=24))
-
-    def get_can_review(self, obj):
-        return obj.status in [
-            Order.Status.DELIVERED,
-            Order.Status.RETURN_REQUESTED,
-            Order.Status.RETURNED,
-        ]
 
 
 class CheckoutItemSerializer(serializers.ModelSerializer):
@@ -631,9 +742,53 @@ class ReturnRequestSerializer(serializers.Serializer):
         trim_whitespace=True,
     )
 
+    proof = serializers.FileField(
+        required=False,
+        allow_null=True,
+    )
+
+    refund_upi_id = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        max_length=255,
+        trim_whitespace=True,
+    )
+
     def validate_reason(self, value):
         if not value.strip():
             raise serializers.ValidationError("Please provide a return reason.")
+
+        return value
+
+    def validate_refund_upi_id(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("Please provide your UPI ID.")
+
+        return value
+
+    def validate_proof(self, value):
+        if not value:
+            return value
+
+        allowed_extensions = [".jpg", ".jpeg", ".png", ".pdf"]
+        filename = value.name.lower()
+
+        if not any(filename.endswith(ext) for ext in allowed_extensions):
+            raise serializers.ValidationError(
+                "Only JPG, JPEG, PNG and PDF files are allowed."
+            )
+
+        if value.size > 5 * 1024 * 1024:
+            raise serializers.ValidationError("Proof file size cannot exceed 5 MB.")
+
+        allowed_types = [
+            "image/jpeg",
+            "image/png",
+            "application/pdf",
+        ]
+
+        if value.content_type not in allowed_types:
+            raise serializers.ValidationError("Unsupported proof file type.")
 
         return value
 
@@ -645,9 +800,6 @@ class SubmitReviewSerializer(serializers.Serializer):
         max_length=2000,
         trim_whitespace=True,
     )
-
-
-
 
 
 class ContactMessageCreateSerializer(serializers.ModelSerializer):

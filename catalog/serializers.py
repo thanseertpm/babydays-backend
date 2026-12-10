@@ -10,6 +10,8 @@ from .models import (
     ProductVariant,
 )
 
+from user.models import ProductReview
+
 
 class CategorySerializer(serializers.ModelSerializer):
     image = serializers.ImageField(
@@ -181,3 +183,22 @@ class BannerSerializer(serializers.ModelSerializer):
             return request.build_absolute_uri(image_url)
 
         return image_url
+
+
+class TestimonialSerializer(serializers.ModelSerializer):
+    username = serializers.CharField(source="user.username", read_only=True)
+    product_title = serializers.CharField(
+        source="product.title",
+        read_only=True,
+    )
+
+    class Meta:
+        model = ProductReview
+        fields = [
+            "id",
+            "username",
+            "product_title",
+            "rating",
+            "review",
+            "created_at",
+        ]

@@ -4,7 +4,7 @@ from .views import (
     CategoryListView,
     ProductListView,
     ProductDetailView,
-    BannerListView,ShopView
+    BannerListView,ShopView,TestimonialListView
 )
 
 urlpatterns = [
@@ -17,4 +17,5 @@ urlpatterns = [
         name="public-product-detail",
     ),
     path("banners/", BannerListView.as_view(), name="banner-list"),
+    path("testimonials/", TestimonialListView.as_view(), name="testimonials"),
 ]

@@ -96,7 +96,7 @@ class CouponUsage(models.Model):
     )
 
     order = models.OneToOneField(
-        "user.Order",  # Change this if your Order model is in another app.
+        "user.Order", 
         on_delete=models.PROTECT,
         related_name="coupon_usage",
     )
