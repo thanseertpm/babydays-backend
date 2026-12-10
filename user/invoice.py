@@ -29,7 +29,7 @@ def generate_invoice_pdf(order):
         topMargin=18 * mm,
         bottomMargin=18 * mm,
         title=f"Invoice {order.order_number}",
-        author="Aura Fashions",
+        author="Babydays",
     )
 
     styles = getSampleStyleSheet()
@@ -77,7 +77,7 @@ def generate_invoice_pdf(order):
 
     header = [
         [
-            Paragraph("AURA FASHIONS", styles["StoreTitle"]),
+            Paragraph("Babydays", styles["StoreTitle"]),
             Paragraph(
                 "<b>INVOICE</b><br/>"
                 f"Invoice No: INV-{order.order_number}<br/>"
@@ -304,7 +304,7 @@ def generate_invoice_pdf(order):
     story.append(Spacer(1, 10))
 
     story.append(Paragraph(
-        "<b>Thank you for shopping with Aura Fashions!</b>",
+        "<b>Thank you for shopping with Babydays!</b>",
         ParagraphStyle(
             "Footer",
             parent=styles["Normal"],

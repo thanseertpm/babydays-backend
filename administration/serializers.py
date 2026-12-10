@@ -165,18 +165,9 @@ class AdminProductVariantSerializer(ProductVariantSerializer):
 
 class AdminOrderItemSerializer(serializers.ModelSerializer):
     variant_id = serializers.IntegerField(
+        source="variant.id",
         read_only=True,
         allow_null=True,
-    )
-
-    status_label = serializers.CharField(
-        source="get_status_display",
-        read_only=True,
-    )
-
-    return_status_label = serializers.CharField(
-        source="get_return_status_display",
-        read_only=True,
     )
 
     class Meta:
@@ -191,25 +182,7 @@ class AdminOrderItemSerializer(serializers.ModelSerializer):
             "mrp",
             "quantity",
             "line_total",
-            # Individual product status
-            "status",
-            "status_label",
-            # Status timestamps
-            "shipped_at",
-            "delivered_at",
-            "cancelled_at",
-            # Return management
-            "return_status",
-            "return_status_label",
-            "return_requested_at",
-            "refund_upi_id",
-            "return_reason",
-            "return_reason_proof",
-            "return_admin_note",
-            "returned_at",
         ]
-
-        read_only_fields = fields
 
 
 class AdminOrderSerializer(serializers.ModelSerializer):
@@ -218,11 +191,18 @@ class AdminOrderSerializer(serializers.ModelSerializer):
     delivery_address = serializers.SerializerMethodField()
     item_count = serializers.SerializerMethodField()
 
+    status_label = serializers.CharField(
+        source="get_status_display",
+        read_only=True,
+    )
+    return_status_label = serializers.CharField(
+        source="get_return_status_display",
+        read_only=True,
+    )
     payment_method_label = serializers.CharField(
         source="get_payment_method_display",
         read_only=True,
     )
-
     payment_status_label = serializers.CharField(
         source="get_payment_status_display",
         read_only=True,
@@ -253,7 +233,18 @@ class AdminOrderSerializer(serializers.ModelSerializer):
             "payment_method_label",
             "payment_status",
             "payment_status_label",
+            # Order status
+            "status",
+            "status_label",
+            # Return management
+            "return_status",
+            "return_status_label",
+            "return_reason",
+            "return_admin_note",
+            "return_requested_at",
             # Timestamps
+            "delivered_at",
+            "cancelled_at",
             "created_at",
             "updated_at",
             # Items
@@ -287,60 +278,10 @@ class AdminOrderSerializer(serializers.ModelSerializer):
         return sum(item.quantity for item in obj.items.all())
 
 
-class AdminOrderItemRequestSerializer(AdminOrderItemSerializer):
-    order_number = serializers.CharField(
-        source="order.order_number",
-        read_only=True,
-    )
-
-    customer_username = serializers.CharField(
-        source="order.user.username",
-        read_only=True,
-    )
-
-    customer_email = serializers.EmailField(
-        source="order.user.email",
-        read_only=True,
-    )
-
-    full_name = serializers.CharField(
-        source="order.full_name",
-        read_only=True,
-    )
-
-    phone = serializers.CharField(
-        source="order.phone",
-        read_only=True,
-    )
-
-    payment_method = serializers.CharField(
-        source="order.payment_method",
-        read_only=True,
-    )
-
-    payment_status = serializers.CharField(
-        source="order.payment_status",
-        read_only=True,
-    )
-
-    class Meta(AdminOrderItemSerializer.Meta):
-        fields = [
-            "order_number",
-            "customer_username",
-            "customer_email",
-            "full_name",
-            "phone",
-            "payment_method",
-            "payment_status",
-            *AdminOrderItemSerializer.Meta.fields,
-        ]
-        read_only_fields = fields
-
-
 class AdminOrderManageSerializer(serializers.ModelSerializer):
 
     class Meta:
-        model = OrderItem
+        model = Order
         fields = [
             "status",
             "return_status",
@@ -348,94 +289,94 @@ class AdminOrderManageSerializer(serializers.ModelSerializer):
         ]
 
     def validate(self, attrs):
-        item = self.instance
+        order = self.instance
 
-        new_status = attrs.get("status", item.status)
+        new_status = attrs.get("status", order.status)
         new_return_status = attrs.get(
             "return_status",
-            item.return_status,
+            order.return_status,
         )
 
-        # Do not modify cancelled or returned products.
-        if item.status in [
-            OrderItem.Status.CANCELLED,
-            OrderItem.Status.RETURNED,
+        # Do not modify terminal orders.
+        if order.status in [
+            Order.Status.CANCELLED,
+            Order.Status.RETURNED,
         ]:
-            raise serializers.ValidationError("This product can no longer be modified.")
+            raise serializers.ValidationError("This order can no longer be modified.")
 
-        # Validate product status progression.
+        # Validate order status progression.
         allowed_transitions = {
-            OrderItem.Status.PLACED: [
-                OrderItem.Status.SHIPPED,
+            Order.Status.PLACED: [
+                Order.Status.SHIPPED,
+                Order.Status.CANCELLED,
             ],
-            OrderItem.Status.SHIPPED: [
-                OrderItem.Status.DELIVERED,
+            Order.Status.SHIPPED: [
+                Order.Status.DELIVERED,
             ],
-            OrderItem.Status.DELIVERED: [
-                OrderItem.Status.RETURN_REQUESTED,
+            Order.Status.DELIVERED: [
+                Order.Status.RETURN_REQUESTED,
             ],
-            OrderItem.Status.RETURN_REQUESTED: [
-                OrderItem.Status.DELIVERED,
-                OrderItem.Status.RETURNED,
+            Order.Status.RETURN_REQUESTED: [
+                Order.Status.RETURNED,
             ],
         }
 
-        if new_status != item.status:
-            if new_status not in allowed_transitions.get(item.status, []):
+        if new_status != order.status:
+            if new_status not in allowed_transitions.get(order.status, []):
                 raise serializers.ValidationError(
-                    {"status": "Invalid product status transition."}
+                    {"status": "Invalid order status transition."}
                 )
 
-        # Customers must submit return requests.
+        # Customers create return requests.
         if (
-            new_status == OrderItem.Status.RETURN_REQUESTED
-            and item.status != OrderItem.Status.RETURN_REQUESTED
+            new_status == Order.Status.RETURN_REQUESTED
+            and order.status != Order.Status.RETURN_REQUESTED
         ):
             raise serializers.ValidationError(
                 {"status": "Return requests must be submitted by the customer."}
             )
 
-        # Return decisions are available only for pending requests.
-        if new_return_status != item.return_status:
+        # Return decisions are only available for requested returns.
+        if (
+            order.status != Order.Status.RETURN_REQUESTED
+            and new_return_status != order.return_status
+        ):
+            raise serializers.ValidationError(
+                {"return_status": "This order has no pending return request."}
+            )
 
-            if (
-                item.status != OrderItem.Status.RETURN_REQUESTED
-                or item.return_status != OrderItem.ReturnStatus.PENDING
-            ):
-                raise serializers.ValidationError(
-                    {"return_status": "This product has no pending return request."}
-                )
+        if order.status == Order.Status.RETURN_REQUESTED:
+            if order.return_status != Order.ReturnStatus.PENDING:
+                if new_return_status != order.return_status:
+                    raise serializers.ValidationError(
+                        {
+                            "return_status": "This return request has already been processed."
+                        }
+                    )
 
             if new_return_status not in [
-                OrderItem.ReturnStatus.APPROVED,
-                OrderItem.ReturnStatus.REJECTED,
+                Order.ReturnStatus.PENDING,
+                Order.ReturnStatus.APPROVED,
+                Order.ReturnStatus.REJECTED,
             ]:
                 raise serializers.ValidationError(
                     {"return_status": "Invalid return decision."}
                 )
 
-        # A rejected return must restore the product status to delivered.
-        if (
-            new_return_status == OrderItem.ReturnStatus.REJECTED
-            and new_status != OrderItem.Status.DELIVERED
-        ):
-            raise serializers.ValidationError(
-                {
-                    "status": "A rejected return must restore the product to delivered status."
-                }
-            )
-
-        # A returned product must have an approved return.
-        if new_status == OrderItem.Status.RETURNED:
-            if (
-                item.return_status != OrderItem.ReturnStatus.APPROVED
-                and new_return_status != OrderItem.ReturnStatus.APPROVED
-            ):
+        # Returned orders require an approved return.
+        if new_status == Order.Status.RETURNED:
+            if new_return_status != Order.ReturnStatus.APPROVED:
                 raise serializers.ValidationError(
                     {"status": "Approve the return before completing it."}
                 )
 
         return attrs
+
+
+from rest_framework import serializers
+from django.utils import timezone
+
+from .models import Coupon, CouponUsage
 
 
 class CouponSerializer(serializers.ModelSerializer):
@@ -499,10 +440,6 @@ class CouponSerializer(serializers.ModelSerializer):
             "max_discount",
             getattr(instance, "max_discount", None),
         )
-        min_order_amount = attrs.get(
-            "min_order_amount",
-            getattr(instance, "min_order_amount", None),
-        )
 
         if start_date and end_date and end_date <= start_date:
             raise serializers.ValidationError(
@@ -513,21 +450,6 @@ class CouponSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"discount_value": "Discount must be greater than zero."}
             )
-
-            # Fixed discount must be lower than the minimum order amount.
-            if (
-                discount_type == "fixed"
-                and discount_value is not None
-                and min_order_amount is not None
-                and discount_value >= min_order_amount
-            ):
-                raise serializers.ValidationError(
-                    {
-                        "discount_value": (
-                            "Fixed discount must be lower than the minimum order amount."
-                        )
-                    }
-                )
 
         if discount_type == "percentage" and discount_value > 100:
             raise serializers.ValidationError(

@@ -472,12 +472,6 @@ class OrderItemSerializer(serializers.ModelSerializer):
     has_reviewed = serializers.SerializerMethodField()
     review_rating = serializers.SerializerMethodField()
 
-    can_cancel = serializers.SerializerMethodField()
-    can_return = serializers.SerializerMethodField()
-    can_review = serializers.SerializerMethodField()
-    return_deadline = serializers.SerializerMethodField()
-    return_reason_proof_url = serializers.SerializerMethodField()
-
     class Meta:
         model = OrderItem
         fields = [
@@ -489,36 +483,14 @@ class OrderItemSerializer(serializers.ModelSerializer):
             "mrp",
             "quantity",
             "line_total",
-            # Item-specific lifecycle
-            "status",
-            "shipped_at",
-            "delivered_at",
-            "cancelled_at",
-            # Item-specific return information
-            "return_requested_at",
-            "return_reason",
-            "return_reason_proof_url",
-            "return_status",
-            "return_admin_note",
-            "returned_at",
-            "return_deadline",
-            "refund_upi_id",
-            # Available customer actions
-            "can_cancel",
-            "can_return",
-            "can_review",
             "has_reviewed",
             "review_rating",
         ]
-        read_only_fields = fields
 
     def get_review(self, obj):
         request = self.context.get("request")
 
         if not request or not request.user.is_authenticated:
-            return None
-
-        if not obj.variant_id:
             return None
 
         return ProductReview.objects.filter(
@@ -533,47 +505,17 @@ class OrderItemSerializer(serializers.ModelSerializer):
         review = self.get_review(obj)
         return review.rating if review else None
 
-    def get_can_cancel(self, obj):
-        return obj.status == OrderItem.Status.PLACED
-
-    def get_return_deadline(self, obj):
-        if not obj.delivered_at:
-            return None
-
-        return obj.delivered_at + timedelta(hours=24)
-
-    def get_can_return(self, obj):
-        if obj.status != OrderItem.Status.DELIVERED:
-            return False
-
-        if not obj.delivered_at:
-            return False
-
-        deadline = obj.delivered_at + timedelta(hours=24)
-
-        return timezone.now() <= deadline
-
-    def get_can_review(self, obj):
-        return obj.status in [
-            OrderItem.Status.DELIVERED,
-            OrderItem.Status.RETURN_REQUESTED,
-            OrderItem.Status.RETURNED,
-        ]
-
-    def get_return_reason_proof_url(self, obj):
-        if not obj.return_reason_proof:
-            return None
-
-        request = self.context.get("request")
-        url = obj.return_reason_proof.url
-
-        return request.build_absolute_uri(url) if request else url
-
 
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(many=True, read_only=True)
 
     delivery_address = serializers.SerializerMethodField()
+
+    can_cancel = serializers.SerializerMethodField()
+    can_return = serializers.SerializerMethodField()
+    can_review = serializers.SerializerMethodField()
+
+    return_deadline = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -592,7 +534,18 @@ class OrderSerializer(serializers.ModelSerializer):
             "total",
             "payment_method",
             "payment_status",
+            "status",
             "created_at",
+            "delivered_at",
+            "return_requested_at",
+            "return_reason",
+            "return_status",
+            "return_admin_note",
+            "return_deadline",
+            "can_cancel",
+            "can_return",
+            "can_review",
+            "cancelled_at",
         ]
 
     def get_delivery_address(self, obj):
@@ -607,6 +560,28 @@ class OrderSerializer(serializers.ModelSerializer):
             "postal_code": obj.postal_code,
             "country": obj.country,
         }
+
+    def get_can_cancel(self, obj):
+        return obj.status == Order.Status.PLACED
+
+    def get_return_deadline(self, obj):
+        if not obj.delivered_at:
+            return None
+
+        return obj.delivered_at + timedelta(hours=24)
+
+    def get_can_return(self, obj):
+        if obj.status != Order.Status.DELIVERED or not obj.delivered_at:
+            return False
+
+        return timezone.now() <= (obj.delivered_at + timedelta(hours=24))
+
+    def get_can_review(self, obj):
+        return obj.status in [
+            Order.Status.DELIVERED,
+            Order.Status.RETURN_REQUESTED,
+            Order.Status.RETURNED,
+        ]
 
 
 class CheckoutItemSerializer(serializers.ModelSerializer):
@@ -742,53 +717,9 @@ class ReturnRequestSerializer(serializers.Serializer):
         trim_whitespace=True,
     )
 
-    proof = serializers.FileField(
-        required=False,
-        allow_null=True,
-    )
-
-    refund_upi_id = serializers.CharField(
-        required=True,
-        allow_blank=False,
-        max_length=255,
-        trim_whitespace=True,
-    )
-
     def validate_reason(self, value):
         if not value.strip():
             raise serializers.ValidationError("Please provide a return reason.")
-
-        return value
-
-    def validate_refund_upi_id(self, value):
-        if not value.strip():
-            raise serializers.ValidationError("Please provide your UPI ID.")
-
-        return value
-
-    def validate_proof(self, value):
-        if not value:
-            return value
-
-        allowed_extensions = [".jpg", ".jpeg", ".png", ".pdf"]
-        filename = value.name.lower()
-
-        if not any(filename.endswith(ext) for ext in allowed_extensions):
-            raise serializers.ValidationError(
-                "Only JPG, JPEG, PNG and PDF files are allowed."
-            )
-
-        if value.size > 5 * 1024 * 1024:
-            raise serializers.ValidationError("Proof file size cannot exceed 5 MB.")
-
-        allowed_types = [
-            "image/jpeg",
-            "image/png",
-            "application/pdf",
-        ]
-
-        if value.content_type not in allowed_types:
-            raise serializers.ValidationError("Unsupported proof file type.")
 
         return value
 

@@ -84,7 +84,7 @@ def send_order_notification_email(order_id):
 
                 <div style="background:#171717;padding:25px;text-align:center;">
                     <h1 style="color:white;margin:0;letter-spacing:3px;">
-                        AURA FASHIONS
+                        BABYDAYS
                     </h1>
                     <p style="color:#ccc;">New Order Notification</p>
                 </div>
@@ -96,6 +96,7 @@ def send_order_notification_email(order_id):
                     <p>
                         <strong>Order Number:</strong> {escape(order.order_number)}<br>
                         <strong>Date:</strong> {order_date.strftime("%d %b %Y, %I:%M %p")}<br>
+                        <strong>Status:</strong> {escape(order.get_status_display())}
                     </p>
 
                     <hr>
@@ -178,7 +179,7 @@ def send_order_notification_email(order_id):
 
                 <div style="background:#171717;padding:18px;text-align:center;">
                     <p style="color:white;margin:0;">
-                        AURA FASHIONS
+                        BABYDAYS
                     </p>
                 </div>
 

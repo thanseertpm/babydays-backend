@@ -383,6 +383,19 @@ class PaymentAttempt(models.Model):
 
 
 class Order(models.Model):
+    class ReturnStatus(models.TextChoices):
+        NONE = "none", "No Return Request"
+        PENDING = "pending", "Pending"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    class Status(models.TextChoices):
+        PLACED = "placed", "Placed"
+        SHIPPED = "shipped", "Shipped"
+        DELIVERED = "delivered", "Delivered"
+        CANCELLED = "cancelled", "Cancelled"
+        RETURN_REQUESTED = "return_requested", "Return Requested"
+        RETURNED = "returned", "Returned"
 
     class PaymentMethod(models.TextChoices):
         COD = "cod", "Cash on Delivery"
@@ -392,6 +405,7 @@ class Order(models.Model):
         PENDING = "pending", "Pending"
         PAID = "paid", "Paid"
         FAILED = "failed", "Failed"
+        REFUNDED = "refunded", "Refunded"
 
     order_number = models.CharField(
         max_length=30,
@@ -435,6 +449,36 @@ class Order(models.Model):
         choices=PaymentStatus.choices,
         default=PaymentStatus.PENDING,
     )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PLACED,
+    )
+
+    delivered_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    return_requested_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    return_reason = models.TextField(
+        blank=True,
+    )
+
+    return_status = models.CharField(
+        max_length=20,
+        choices=ReturnStatus.choices,
+        default=ReturnStatus.NONE,
+    )
+
+    return_admin_note = models.TextField(
+        blank=True,
+    )
+    cancelled_at = models.DateTimeField(null=True, blank=True)
 
     coupon = models.ForeignKey(
         "administration.Coupon",
@@ -474,6 +518,12 @@ class Order(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    def save(self, *args, **kwargs):
+        if self.status == self.Status.DELIVERED and self.delivered_at is None:
+            self.delivered_at = timezone.now()
+
+        super().save(*args, **kwargs)
+
     class Meta:
         ordering = ["-created_at"]
 
@@ -482,21 +532,6 @@ class Order(models.Model):
 
 
 class OrderItem(models.Model):
-    class ReturnStatus(models.TextChoices):
-        NONE = "none", "No Return Request"
-        PENDING = "pending", "Pending"
-        APPROVED = "approved", "Approved"
-        COMPLETED = "completed", "Completed"
-        REJECTED = "rejected", "Rejected"
-
-    class Status(models.TextChoices):
-        PLACED = "placed", "Placed"
-        SHIPPED = "shipped", "Shipped"
-        DELIVERED = "delivered", "Delivered"
-        CANCELLED = "cancelled", "Cancelled"
-        RETURN_REQUESTED = "return_requested", "Return Requested"
-        RETURNED = "returned", "Returned"
-
     order = models.ForeignKey(
         Order,
         on_delete=models.CASCADE,
@@ -517,36 +552,6 @@ class OrderItem(models.Model):
     mrp = models.DecimalField(max_digits=10, decimal_places=2)
     quantity = models.PositiveIntegerField()
     line_total = models.DecimalField(max_digits=12, decimal_places=2)
-
-    status = models.CharField(
-        max_length=20,
-        choices=Status.choices,
-        default=Status.PLACED,
-    )
-
-    shipped_at = models.DateTimeField(null=True, blank=True)
-    delivered_at = models.DateTimeField(null=True, blank=True)
-    cancelled_at = models.DateTimeField(null=True, blank=True)
-
-    return_requested_at = models.DateTimeField(null=True, blank=True)
-    return_reason = models.TextField(blank=True)
-    return_reason_proof = models.FileField(
-        upload_to="returns/proofs/", null=True, blank=True
-    )
-    refund_upi_id = models.CharField(
-        max_length=100,
-        blank=True,
-        default=""
-    )
-
-    return_status = models.CharField(
-        max_length=20,
-        choices=ReturnStatus.choices,
-        default=ReturnStatus.NONE,
-    )
-
-    return_admin_note = models.TextField(blank=True)
-    returned_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return f"{self.order.order_number} - {self.product_title}"

@@ -170,7 +170,7 @@ class GoogleLoginView(APIView):
 
             else:
 
-                # Check whether an Aura account already uses
+                # Check whether an Babydays account already uses
                 # this verified Google email.
                 user = User.objects.filter(
                     email__iexact=email
@@ -353,7 +353,7 @@ class SendOTPView(APIView):
         # Prepare purpose-specific email.
         if purpose == "signup":
 
-            subject = "Verify Your Email - Aura Fashions"
+            subject = "Verify Your Email - Babydays"
 
             message = (
                 f"Hello {username},\n\n"
@@ -362,22 +362,22 @@ class SendOTPView(APIView):
                 "This OTP expires in 5 minutes.\n\n"
                 "If you did not request this, please ignore this email.\n\n"
                 "Regards,\n"
-                "Aura Fashions"
+                "Babydays"
             )
 
         else:
 
-            subject = "Password Reset OTP - Aura Fashions"
+            subject = "Password Reset OTP - Babydays"
 
             message = (
-                f"Your OTP to reset your Aura Fashions account password "
+                f"Your OTP to reset your Babydays account password "
                 f"is: {otp}\n\n"
                 "Enter this OTP to continue resetting your password.\n"
                 "This OTP expires in 5 minutes.\n\n"
                 "If you did not request a password reset, "
                 "please ignore this email.\n\n"
                 "Regards,\n"
-                "Aura Fashions"
+                "Babydays"
             )
 
         try:
@@ -896,7 +896,7 @@ class MeView(APIView):
 # --------------------------------------------------
 # CHANGE PASSWORD
 # --------------------------------------------------
-@method_decorator(csrf_protect, name="dispatch")
+
 class ChangePasswordView(APIView):
 
     permission_classes = [IsAuthenticated]
@@ -940,7 +940,7 @@ class ChangePasswordView(APIView):
 # --------------------------------------------------
 # CHANGE USERNAME
 # --------------------------------------------------
-@method_decorator(csrf_protect, name="dispatch")
+
 class ChangeUsernameView(APIView):
 
     permission_classes = [IsAuthenticated]
