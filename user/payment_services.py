@@ -127,7 +127,7 @@ def get_checkout_quote(session, user, coupon_code=""):
     shipping_fee = (
         Decimal("0.00")
         if discounted_subtotal > Decimal("999.00")
-        else Decimal("100.00")
+        else Decimal("1.00")
     )
 
     total = discounted_subtotal + shipping_fee
