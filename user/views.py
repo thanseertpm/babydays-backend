@@ -594,7 +594,7 @@ class CheckoutView(APIView):
                 if discounted_subtotal > Decimal("999.00"):
                     shipping_fee = Decimal("0.00")
                 else:
-                    shipping_fee = Decimal("100.00")
+                    shipping_fee = Decimal("1.00")
 
                 # Final order total
                 total = discounted_subtotal + shipping_fee
@@ -1607,7 +1607,7 @@ class ApplyCouponView(APIView):
         if discounted_subtotal > Decimal("999.00"):
             shipping_fee = Decimal("0.00")
         else:
-            shipping_fee = Decimal("100.00")
+            shipping_fee = Decimal("1.00")
 
         total = discounted_subtotal + shipping_fee
 
